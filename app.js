@@ -465,7 +465,7 @@ function selectStop(code) {
   departures(code, 5).then(renderDynamic);
 }
 function closeFocus() {
-  S.focus = null; S.view = 'home'; setRoute([]);
+  S.focus = null; S.view = S.lineFilter ? 'line' : 'home'; setRoute([]);
   for (const [vid, m] of S.markers) styleMarker(vid, m.el);
   renderBeacons(); render();
 }
@@ -475,6 +475,7 @@ function render() {
   S.bus3d?.dispose(); S.bus3d = null;
   if (S.view === 'vehicle') renderVehicle();
   else if (S.view === 'stop') renderStop();
+  else if (S.view === 'line') renderLine();
   else if (S.view === 'add1') renderAddStop();
   else if (S.view === 'add2') renderAddLine();
   else if (S.view === 'add3') renderAddConfig();
@@ -485,6 +486,7 @@ function renderDynamic() {
   if (S.view === 'home') { const d = $('#homeDyn'); if (d && !S.query) d.innerHTML = homeDyn(); $('#status') && ($('#status').innerHTML = statusHTML()); }
   else if (S.view === 'vehicle') { const d = $('#vDyn'); if (d) d.innerHTML = vehicleDyn(); }
   else if (S.view === 'stop') { const d = $('#sDyn'); if (d) d.innerHTML = stopDyn(); }
+  else if (S.view === 'line') { const d = $('#lDyn'); if (d) d.innerHTML = lineDyn(); }
 }
 
 function statusHTML() {
@@ -510,6 +512,9 @@ function homeDyn() {
   let h = '';
   if (S.lineFilter) h += `<div class="card chipbar" style="--tint:${lineColor(S.lineFilter)};margin-top:12px">${badge(S.lineFilter, 's')}
     <span class="grow small b">Kartalla vain linja ${esc(S.lineFilter)}</span><button class="ghost" data-act="clearfilter">Näytä kaikki</button></div>`;
+  const live = liveLines();
+  if (live.length) h += `<div class="sec">Linjat liikkeellä</div><div class="chips" style="margin-top:0;padding-bottom:4px">${live.map(([l, n]) =>
+    `<button class="chip" data-act="line" data-line="${esc(l)}">${badge(l, 's')}<span class="muted">${n}</span></button>`).join('')}</div>`;
   h += '<div class="sec">Omat bussit</div>';
   if (!S.favs.length) {
     h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
@@ -580,7 +585,7 @@ function nearCard(st) {
 function searchHTML(q) {
   const ql = q.toLowerCase();
   const lines = [...S.routes.values()].filter(r => r.line.toLowerCase().startsWith(ql) || r.name.toLowerCase().includes(ql))
-    .sort((a, b) => a.line.localeCompare(b.line, 'fi', { numeric: true })).slice(0, 8);
+    .sort((a, b) => (b.line.toLowerCase() === ql) - (a.line.toLowerCase() === ql) || a.line.localeCompare(b.line, 'fi', { numeric: true })).slice(0, 8);
   const stops = searchStops(q, 25);
   let h = '';
   if (lines.length) h += '<div class="sec">Linjat</div>' + lines.map(r => {
@@ -677,6 +682,50 @@ function stopDyn() {
   }).join('');
 }
 
+// Line view: every bus on one line, and its stops nearest to you
+function liveLines() {
+  const c = new Map();
+  for (const v of S.vehicles.values()) c.set(v.line, (c.get(v.line) || 0) + 1);
+  return [...c].sort((a, b) => a[0].localeCompare(b[0], 'fi', { numeric: true }));
+}
+function openLine(line) {
+  S.lineFilter = line; S.focus = null; S.query = ''; S.view = 'line';
+  setRoute([]);
+  for (const [id, m] of S.markers) styleMarker(id, m.el);
+  renderBeacons(); render(); fitLine(line);
+  // Draw the line's route from one of its buses.
+  const v = [...S.vehicles.values()].find(x => lineKey(x.line) === lineKey(line) && x.trip);
+  if (v) shapeFor(v.trip).then(sh => { if (S.view === 'line' && S.lineFilter === line) setRoute(sh, lineColor(line)); });
+}
+function renderLine() {
+  const l = S.lineFilter, r = S.routes.get(lineKey(l));
+  body.innerHTML = `<div class="hdr">${badge(l, 'l')}<div class="t"><div class="b" style="font-size:19px">Linja ${esc(l)}</div>
+    ${r?.name ? `<div class="small muted">${esc(r.name)}</div>` : ''}</div>
+    <button class="cbtn" data-act="clearfilter" aria-label="Sulje">${ICON.close}</button></div>
+    <div id="lDyn">${lineDyn()}</div>`;
+}
+function lineDyn() {
+  const l = S.lineFilter;
+  const buses = [...S.vehicles.values()].filter(v => lineKey(v.line) === lineKey(l))
+    .map(v => [v, S.me ? dist(S.me, v.pos) : 0]).sort((a, b) => a[1] - b[1]);
+  let h = `<div class="sec">${buses.length ? `${buses.length} bussia liikkeellä` : 'Ei busseja liikkeellä juuri nyt'}</div>`;
+  h += buses.map(([v, d]) => `<div class="li" data-act="veh" data-id="${esc(v.id)}">${badge(v.line, 's')}
+    <div class="grow"><div class="b small">→ ${esc(v.dest)}</div><div class="tiny muted">${v.nextName ? (v.atStop ? 'Pysäkillä ' : 'Seuraavaksi ') + esc(v.nextName) : ''}${S.me ? ' · ' + fmtDist(d) + ' sinusta' : ''}</div></div>
+    <span class="pill" style="--pc:${delayColor(v.delay)}"><i></i>${Math.abs(v.delay) < 60 ? 'Ajoissa' : fmtDelayShort(v.delay)}</span><span class="chev">›</span></div>`).join('');
+  // Stops this line serves, nearest to you first (from the live buses' upcoming stops).
+  const codes = new Set();
+  for (const [v] of buses) { if (v.nextCode) codes.add(v.nextCode); v.onward.forEach(o => codes.add(o.code)); }
+  const stops = [...codes].map(c => S.stops.get(c)).filter(Boolean);
+  if (stops.length) {
+    const near = S.me ? stops.map(s => [s, dist(S.me, s.pos)]).sort((a, b) => a[1] - b[1]).slice(0, 6) : stops.slice(0, 6).map(s => [s, null]);
+    h += `<div class="sec">${S.me ? 'Lähimmät pysäkit tälle linjalle' : 'Pysäkkejä tällä linjalla'}</div>`;
+    h += near.map(([s, d]) => `<div class="li" data-act="lineadd" data-code="${esc(s.code)}"><span class="ico">${ICON.star}</span>
+      <div class="grow"><div class="b small">${esc(s.name)}</div><div class="tiny muted">Pysäkki ${esc(s.code)}${d != null ? ' · ' + fmtDist(d) : ''}</div></div>
+      <span class="tiny" style="color:var(--accent)">Lisää omaksi</span></div>`).join('');
+  }
+  return h;
+}
+
 // Add favourite: stop → line → settings
 function renderAddStop() {
   body.innerHTML = `<div class="hdr"><button class="ghost" data-act="home">Peruuta</button><div class="t b" style="text-align:center">Valitse pysäkki</div><span style="width:50px"></span></div>
@@ -699,7 +748,7 @@ async function renderAddLine() {
     <div class="tiny muted" style="margin-top:8px">Lista perustuu seuraavan tunnin lähtöihin.</div>`;
   const list = await departures(S.addStop, 30);
   const seen = new Map();
-  for (const v of list) seen.set(lineKey(v.line) + '|' + v.dest, { line: v.line, dest: v.dest });
+  for (const v of list) if (!S.addOnlyLine || lineKey(v.line) === lineKey(S.addOnlyLine)) seen.set(lineKey(v.line) + '|' + v.dest, { line: v.line, dest: v.dest });
   const opts = [...seen.values()].sort((a, b) => a.line.localeCompare(b.line, 'fi', { numeric: true }) || a.dest.localeCompare(b.dest, 'fi'));
   const el = $('#lines'); if (!el) return;
   el.innerHTML = opts.length ? opts.map(o => `<div class="li" data-act="pickline" data-line="${esc(o.line)}" data-dest="${esc(o.dest)}">${badge(o.line)}
@@ -720,13 +769,14 @@ function renderAddConfig() {
 body.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act;
-  if (a === 'add') { S.view = 'add1'; S.addStop = null; S.addBuffer = 1; setSnap(2); render(); }
+  if (a === 'add') { S.addOnlyLine = null; S.view = 'add1'; S.addStop = null; S.addBuffer = 1; setSnap(2); render(); }
   else if (a === 'home') { S.view = 'home'; render(); }
   else if (a === 'close') closeFocus();
   else if (a === 'stop') selectStop(el.dataset.code);
   else if (a === 'veh') selectVehicle(el.dataset.id);
-  else if (a === 'line') { S.lineFilter = el.dataset.line; S.query = ''; for (const [id, m] of S.markers) styleMarker(id, m.el); render(); fitLine(S.lineFilter); }
-  else if (a === 'clearfilter') { S.lineFilter = null; for (const [id, m] of S.markers) styleMarker(id, m.el); renderDynamic(); }
+  else if (a === 'line') openLine(el.dataset.line);
+  else if (a === 'clearfilter') { S.lineFilter = null; S.focus = null; S.view = 'home'; for (const [id, m] of S.markers) styleMarker(id, m.el); render(); }
+  else if (a === 'lineadd') { S.addStop = el.dataset.code; S.addOnlyLine = S.lineFilter; S.addBuffer = 1; S.view = 'add2'; render(); }
   else if (a === 'follow') { S.follow = !S.follow; renderDynamic(); followFocus(true); }
   else if (a === 'fav') {
     if (e.target.closest('[data-act="delfav"]')) return;
@@ -766,7 +816,11 @@ function fitLine(line) {
   const pts = [...S.vehicles.values()].filter(v => lineKey(v.line) === lineKey(line)).map(v => v.pos);
   if (!pts.length || !map) return;
   const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
-  map.fitBounds(b, { padding: sheetPadding(), maxZoom: 15, pitch: 55, duration: 1200 });
+  const pad = sheetPadding();
+  let cam = null;
+  try { cam = map.cameraForBounds(b, { padding: pad, maxZoom: 15, bearing: map.getBearing() }); } catch {}
+  const c = b.getCenter();
+  map.easeTo({ center: cam?.center || c, zoom: cam?.zoom ? cam.zoom - .6 : 11.8, pitch: 45, padding: pad, duration: 1200 });
 }
 
 $('#btnLocate').addEventListener('click', () => {

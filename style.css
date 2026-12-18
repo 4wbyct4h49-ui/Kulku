@@ -129,7 +129,7 @@ input { font: inherit; color: inherit; }
 /* Nearby */
 .chips { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 20px; background: rgba(255, 255, 255, .06);
+.chip { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 20px; background: rgba(255, 255, 255, .06);
   font-size: 13px; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
 
 /* Lists */
@@ -195,8 +195,8 @@ input { font: inherit; color: inherit; }
 .chipbar { display: flex; align-items: center; gap: 10px; }
 
 /* Map markers */
-.bus { width: 64px; height: 64px; display: grid; place-items: center; position: relative; cursor: pointer; --c: #5cdcff; --s: 30px;
-  transition: opacity .3s; }
+.bus { width: 64px; height: 64px; display: grid; place-items: center; cursor: pointer; --c: #5cdcff; --s: 30px;
+}
 .bus .sh { position: absolute; width: calc(var(--s) * 1.1); height: calc(var(--s) * .34); top: calc(50% + var(--s) * .45);
   border-radius: 50%; background: radial-gradient(closest-side, #000a, #0000); }
 .bus .cone { position: absolute; inset: 0; transform: rotate(calc(var(--h, 0) * 1deg - var(--mb, 0) * 1deg)); }
@@ -216,8 +216,9 @@ input { font: inherit; color: inherit; }
 .bus .late { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); border: 1px solid #000a;
   left: calc(50% + var(--s) * .26); top: calc(50% - var(--s) * .5); display: none; }
 .bus.isLate .late { display: block; }
-.bus.dim { opacity: .3; }
-.bus.ghosted { opacity: .55; }
+.bus.dim > * { opacity: .16; }
+.bus.dim { pointer-events: none; }
+.bus.ghosted > * { opacity: .55; }
 .bus.sel { --s: 44px; z-index: 5; }
 .bus.sel .orb { box-shadow: 0 0 22px var(--c), inset 0 0 0 1.6px #fff; }
 .bus.sel::after { content: ""; position: absolute; width: 84px; height: 84px; border-radius: 50%; border: 2px solid var(--c); animation: ring 1.8s ease-out infinite; }
