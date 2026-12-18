@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Kulku</title>
+<meta name="description" content="Turun bussit livenä 3D-kartalla. Näet oman bussisi, milloin lähteä ja ehditkö kävellen.">
+<meta name="theme-color" content="#05070d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kulku">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+<div id="topfade"></div>
+
+<div id="mapbtns">
+  <button class="mbtn" id="btnLocate" aria-label="Oma sijainti"><svg viewBox="0 0 24 24"><path d="M21 3 3 10.5l7.2 2.3L12.5 20z"/></svg></button>
+  <button class="mbtn" id="btnPitch" aria-label="2D tai 3D"><span>3D</span></button>
+  <button class="mbtn" id="btnNorth" aria-label="Pohjoinen ylös"><svg viewBox="0 0 24 24" id="compass"><path d="M12 2 7 13h10z" class="n"/><path d="M12 22 7 13h10z" class="s"/></svg></button>
+</div>
+
+<section id="sheet" aria-label="Paneeli">
+  <div id="grab"><div class="handle"></div></div>
+  <div id="sheetBody"></div>
+</section>
+
+<div id="toast" role="status"></div>
+
+<noscript>Kulku tarvitsee JavaScriptin.</noscript>
+<script src="vendor/maplibre-gl.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

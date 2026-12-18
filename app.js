@@ -1,0 +1,805 @@
+// Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
+import { mountBus3D } from './bus3d.js';
+
+const API = 'https://data.foli.fi';
+const TURKU = [22.2666, 60.4518];
+const WALK = 1.35, BRISK = 1.9, RUN = 3.1; // m/s
+
+// ---------- helpers ----------
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const fmtClock = t => new Date(t * 1000).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Helsinki' });
+const fmtDur = s => { s = Math.max(0, s); if (s < 60) return '<1 min'; const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const mins = s => Math.max(0, Math.floor(s / 60));
+const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`;
+const fmtDelay = d => Math.abs(d) < 60 ? 'Ajoissa' : d > 0 ? `${Math.floor(d / 60)} min myöhässä` : `${Math.floor(-d / 60)} min etuajassa`;
+const fmtDelayShort = d => Math.abs(d) < 60 ? '±0' : d > 0 ? `+${Math.floor(d / 60)} min` : `−${Math.floor(-d / 60)} min`;
+const delayColor = d => d >= 300 ? 'var(--bad)' : d >= 120 ? 'var(--hot)' : d <= -60 ? 'var(--warn)' : 'var(--good)';
+const rad = d => d * Math.PI / 180;
+function dist(a, b) { // [lon,lat]
+  const R = 6371000, p1 = rad(a[1]), p2 = rad(b[1]), dp = p2 - p1, dl = rad(b[0] - a[0]);
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+function bearing(a, b) {
+  const p1 = rad(a[1]), p2 = rad(b[1]), dl = rad(b[0] - a[0]);
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+function lum(hex) { const n = parseInt(hex, 16); return (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; }
+function vivid(hex) { // lift dark route colours so they glow on the dark map
+  if (!/^[0-9a-f]{6}$/i.test(hex || '')) return '#5cdcff';
+  let r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4), 16);
+  const mx = Math.max(r, g, b), k = mx < 225 ? 225 / Math.max(mx, 1) : 1;
+  [r, g, b] = [r, g, b].map(v => Math.min(255, Math.round(v * k)));
+  return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+const ICON = {
+  bus: '<svg viewBox="0 0 24 24"><path d="M6 2h12a3 3 0 0 1 3 3v12a2 2 0 0 1-1 1.7V21a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1v-2H7v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2.3A2 2 0 0 1 3 17V5a3 3 0 0 1 3-3zm-.5 4v5h13V6zm1.5 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>',
+  walk: '<svg viewBox="0 0 24 24"><path d="M13.5 5.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9.8 8.9 7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3A7.3 7.3 0 0 0 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6z"/></svg>',
+  run: '<svg viewBox="0 0 24 24"><path d="M13.5 5.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9.9 19.4 9 23l-2.1-.5 1.2-5.1 2.2 2zM17 13v-2c-1.9 0-3.4-1-4.2-2.3l-1-1.6C11.4 6.4 10.7 6 10 6c-.3 0-.5 0-.8.1L4 8.3V13h2V9.6l1.8-.7-1.6 8.1L11 18l1.3-5.6L14.5 14v6h2v-7.5l-2.1-2 .6-3A7.3 7.3 0 0 0 17 13z"/></svg>',
+  stand: '<svg viewBox="0 0 24 24"><path d="M12 5.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM10 7h4a2 2 0 0 1 2 2v6h-2v8h-4v-8H8V9a2 2 0 0 1 2-2z"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.2 12.8-1.4 1.4L12 13.4l-2.8 2.8-1.4-1.4 2.8-2.8-2.8-2.8 1.4-1.4 2.8 2.8 2.8-2.8 1.4 1.4-2.8 2.8z"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="m12 2.8 2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3L2.9 9.5l6.3-.9z"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  live: '<svg viewBox="0 0 24 24" width="12" height="12" style="fill:var(--good)"><circle cx="12" cy="12" r="5"/></svg>'
+};
+const PACE = {
+  atStop: { t: 'Olet pysäkillä', c: 'var(--good)', i: ICON.stand },
+  relaxed: { t: 'Ehdit kävellen', c: 'var(--good)', i: ICON.walk },
+  leaveNow: { t: 'Lähde nyt', c: 'var(--accent)', i: ICON.walk },
+  brisk: { t: 'Kävele reippaasti', c: 'var(--warn)', i: ICON.walk },
+  run: { t: 'Juokse!', c: 'var(--hot)', i: ICON.run },
+  missed: { t: 'Et ehdi', c: 'var(--bad)', i: ICON.x }
+};
+
+// ---------- state ----------
+const S = {
+  vehicles: new Map(), markers: new Map(), anim: new Map(),
+  heading: new Map(), anchor: new Map(), speed: new Map(), sample: new Map(),
+  stops: new Map(), stopList: [], routes: new Map(),
+  offset: 0, lastUpdate: 0, online: true, gtfs: null,
+  me: null, meMarker: null, favs: store.get('kulku.favs', []),
+  dep: new Map(), shapes: new Map(),
+  focus: null, follow: true, lineFilter: null, query: '',
+  view: 'home', addStop: null, addLine: null,
+  beacons: new Map(), bus3d: null
+};
+const now = () => Date.now() / 1000 + S.offset;
+const lineKey = l => String(l || '').toUpperCase();
+function lineColor(l) { const r = S.routes.get(lineKey(l)); return vivid(r?.color); }
+function lineFg(l) { return lum(lineColor(l).slice(1)) > .68 ? '#06121a' : '#fff'; }
+const badge = (l, cls = '') => `<b class="lb ${cls}" style="--c:${lineColor(l)};--fg:${lineFg(l)}"><span>${esc(l)}</span></b>`;
+const saveFavs = () => store.set('kulku.favs', S.favs);
+const favKey = (line, stop, head) => `${lineKey(line)}|${stop}|${head || ''}`;
+const findFav = (line, stop, head) => S.favs.find(f => favKey(f.line, f.stop, f.head) === favKey(line, stop, head));
+
+// ---------- data ----------
+async function getJSON(path) {
+  const r = await fetch(API + path, { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function loadStatic() {
+  const cached = store.get('kulku.static', null);
+  if (cached) applyStatic(cached);
+  for (let i = 0; i < 5; i++) {
+    try {
+      S.gtfs = (await getJSON('/gtfs/')).latest;
+      const [stops, routes] = await Promise.all([getJSON(`/gtfs/v0/${S.gtfs}/stops`), getJSON(`/gtfs/v0/${S.gtfs}/routes`)]);
+      const slim = {
+        stops: Object.entries(stops).map(([k, s]) => [s.stop_code || k, s.stop_name, +s.stop_lon, +s.stop_lat]),
+        routes: routes.map(r => [r.route_short_name, r.route_long_name || '', r.route_color || ''])
+      };
+      applyStatic(slim);
+      store.set('kulku.static', slim);
+      return;
+    } catch { await new Promise(r => setTimeout(r, 3000 + i * 4000)); }
+  }
+}
+function applyStatic(d) {
+  S.stops = new Map(d.stops.map(([code, name, lon, lat]) => [code, { code, name, pos: [lon, lat] }]));
+  S.stopList = [...S.stops.values()];
+  S.routes = new Map(d.routes.map(([line, name, color]) => [lineKey(line), { line, name, color }]));
+  for (const [id, m] of S.markers) styleMarker(id, m.el);
+  renderBeacons();
+  render();
+}
+
+function parseVehicle(id, v) {
+  const lon = +v.longitude, lat = +v.latitude;
+  return {
+    id, line: v.publishedlinename || v.lineref || '?', dest: v.destinationname || '', origin: v.originname || '',
+    monitored: !!v.monitored, pos: lon && lat ? [lon, lat] : null, delay: +v.delaysecs || 0,
+    nextCode: v.next_stoppointref, nextName: v.next_stoppointname,
+    nextT: v.next_expecteddeparturetime || v.next_expectedarrivaltime || null,
+    atStop: !!v.vehicleatstop, congestion: !!v.incongestion, trip: v.__tripref || null, rec: +v.recordedattime || 0,
+    onward: (v.onwardcalls || []).map(c => ({
+      code: c.stoppointref, name: c.stoppointname || c.stoppointref,
+      aimed: c.aimeddeparturetime || c.aimedarrivaltime, exp: c.expecteddeparturetime || c.expectedarrivaltime || c.aimeddeparturetime
+    }))
+  };
+}
+
+async function refreshVehicles() {
+  try {
+    const d = await getJSON('/siri/vm');
+    if (d.servertime) { const o = d.servertime - Date.now() / 1000; S.offset = Math.abs(o) > 3 ? o : 0; }
+    const raw = d.result && !Array.isArray(d.result.vehicles) ? d.result.vehicles : {};
+    const fresh = new Map();
+    for (const [id, v] of Object.entries(raw)) {
+      try { const p = parseVehicle(id, v); if (p.pos) fresh.set(id, p); } catch {}
+    }
+    for (const [id, v] of fresh) track(v);
+    S.vehicles = fresh;
+    S.lastUpdate = Date.now(); S.online = true;
+    syncMarkers();
+    followFocus();
+    renderDynamic();
+  } catch { S.online = false; }
+}
+
+function track(v) {
+  const a = S.anchor.get(v.id);
+  if (!a) S.anchor.set(v.id, v.pos);
+  else if (dist(a, v.pos) > 8) { S.heading.set(v.id, bearing(a, v.pos)); S.anchor.set(v.id, v.pos); }
+  const s = S.sample.get(v.id);
+  if (s && v.rec > s.t) { const k = dist(s.p, v.pos) / (v.rec - s.t) * 3.6; if (k < 110) S.speed.set(v.id, k); S.sample.set(v.id, { p: v.pos, t: v.rec }); }
+  else if (!s) S.sample.set(v.id, { p: v.pos, t: v.rec });
+}
+function headingOf(v) {
+  if (S.heading.has(v.id)) return S.heading.get(v.id);
+  const st = S.stops.get(v.nextCode);
+  if (st && dist(v.pos, st.pos) > 15) return bearing(v.pos, st.pos);
+  return null;
+}
+
+async function departures(code, maxAge = 12) {
+  const c = S.dep.get(code);
+  if (c && Date.now() - c.t < maxAge * 1000) return c.list;
+  try {
+    const d = await getJSON('/siri/sm/' + encodeURIComponent(code));
+    const list = (d.result || []).map(r => ({
+      id: r.__tripref || `${r.lineref}-${r.aimeddeparturetime}`, line: r.lineref, dest: r.destinationdisplay || '',
+      veh: r.vehicleref || null, monitored: !!r.monitored,
+      aimed: r.aimeddeparturetime || r.aimedarrivaltime, exp: r.expecteddeparturetime || r.expectedarrivaltime || r.aimeddeparturetime,
+      delay: typeof r.delay === 'number' ? r.delay : (r.expecteddeparturetime || 0) - (r.aimeddeparturetime || 0)
+    })).filter(x => x.exp).sort((a, b) => a.exp - b.exp);
+    S.dep.set(code, { t: Date.now(), list });
+    return list;
+  } catch { return c?.list || []; }
+}
+
+async function shapeFor(trip) {
+  if (!trip) return [];
+  if (S.shapes.has(trip)) return S.shapes.get(trip);
+  try {
+    if (!S.gtfs) S.gtfs = (await getJSON('/gtfs/')).latest;
+    const t = await getJSON(`/gtfs/v0/${S.gtfs}/trips/trip/${encodeURIComponent(trip)}`);
+    const sid = t?.[0]?.shape_id; if (!sid) return [];
+    const pts = await getJSON(`/gtfs/v0/${S.gtfs}/shapes/${encodeURIComponent(sid)}`);
+    const line = [];
+    for (const p of pts) { const c = [+p.lon, +p.lat]; if (!line.length || dist(line[line.length - 1], c) > 4) line.push(c); }
+    S.shapes.set(trip, line);
+    return line;
+  } catch { return []; }
+}
+
+// ---------- walking + when to leave ----------
+function walkTo(stop) {
+  if (!S.me || !stop) return null;
+  const straight = dist(S.me, stop.pos), meters = straight * 1.3;
+  return { meters, seconds: meters / WALK };
+}
+function plan(visit, walk, buffer = 1) {
+  const t = now(), until = visit.exp - t;
+  if (!walk) return { visit, walk: null, pace: null, until, untilLeave: until, leaveAt: visit.exp };
+  const leaveAt = visit.exp - walk.seconds - buffer * 60, untilLeave = leaveAt - t;
+  let pace;
+  if (walk.meters < 45) pace = until > -20 ? 'atStop' : 'missed';
+  else if (untilLeave > 60) pace = 'relaxed';
+  else if (until >= walk.seconds) pace = 'leaveNow';
+  else if (until >= walk.meters / BRISK) pace = 'brisk';
+  else if (until >= walk.meters / RUN) pace = 'run';
+  else pace = 'missed';
+  return { visit, walk, pace, until, untilLeave, leaveAt };
+}
+function nearestStops(n) {
+  if (!S.me) return [];
+  const k = Math.cos(rad(S.me[1]));
+  return S.stopList.map(s => [s, ((s.pos[0] - S.me[0]) * k) ** 2 + (s.pos[1] - S.me[1]) ** 2])
+    .sort((a, b) => a[1] - b[1]).slice(0, n).map(x => x[0]);
+}
+
+// ---------- map ----------
+let map;
+async function pickStyle() {
+  for (const s of ['dark', 'fiord', 'liberty']) {
+    const url = `https://tiles.openfreemap.org/styles/${s}`;
+    try { const r = await fetch(url); if (r.ok) return url; } catch {}
+  }
+  return 'https://tiles.openfreemap.org/styles/liberty';
+}
+
+async function initMap() {
+  const saved = store.get('kulku.cam', null);
+  map = new maplibregl.Map({
+    container: 'map', style: await pickStyle(),
+    center: saved?.c || TURKU, zoom: saved?.z || 13.4, pitch: 60, bearing: saved?.b ?? -15,
+    maxPitch: 78, attributionControl: { compact: true }, fadeDuration: 0
+  });
+  map.on('style.load', decorateStyle);
+  map.on('rotate', () => document.documentElement.style.setProperty('--mb', map.getBearing()));
+  map.on('rotate', () => { $('#compass').style.transform = `rotate(${-map.getBearing()}deg)`; });
+  for (const ev of ['dragstart', 'rotatestart', 'pitchstart', 'zoomstart']) {
+    map.on(ev, e => { if (e.originalEvent && S.follow && S.focus?.type === 'vehicle') { S.follow = false; renderDynamic(); } });
+  }
+  map.on('moveend', () => store.set('kulku.cam', { c: map.getCenter().toArray(), z: map.getZoom(), b: map.getBearing() }));
+}
+
+function decorateStyle() {
+  const style = map.getStyle();
+  const vec = Object.entries(style.sources).find(([, s]) => s.type === 'vector')?.[0];
+  const firstSymbol = style.layers.find(l => l.type === 'symbol')?.id;
+  // Calm the base map: dark ground, muted labels.
+  for (const l of style.layers) {
+    if (l.type === 'background') map.setPaintProperty(l.id, 'background-color', '#070a12');
+    if (/water/.test(l.id) && l.type === 'fill') map.setPaintProperty(l.id, 'fill-color', '#0a1424');
+    if (l.type === 'fill-extrusion') map.setLayoutProperty(l.id, 'visibility', 'none');
+    if (l.type === 'symbol' && /poi/.test(l.id)) map.setLayoutProperty(l.id, 'visibility', 'none');
+  }
+  if (vec && !map.getLayer('k-buildings')) {
+    map.addLayer({
+      id: 'k-buildings', type: 'fill-extrusion', source: vec, 'source-layer': 'building', minzoom: 12.5,
+      paint: {
+        'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, '#151c2c', 25, '#1c2740', 80, '#283a5e'],
+        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 12.5, 0, 14.5, ['coalesce', ['get', 'render_height'], 8]],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': 0.9, 'fill-extrusion-vertical-gradient': true
+      }
+    }, firstSymbol);
+  }
+  if (!map.getSource('route')) {
+    map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, lineMetrics: true });
+    map.addLayer({ id: 'route-glow', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#5cdcff', 'line-width': 16, 'line-blur': 10, 'line-opacity': .45 } }, firstSymbol);
+    map.addLayer({ id: 'route-core', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#5cdcff', 'line-width': 4.5 } }, firstSymbol);
+  }
+  try {
+    map.setSky({ 'sky-color': '#0a1424', 'horizon-color': '#173352', 'fog-color': '#05070d',
+      'sky-horizon-blend': .7, 'horizon-fog-blend': .85, 'fog-ground-blend': .35, 'atmosphere-blend': 0 });
+  } catch {}
+}
+
+function setRoute(coords, color) {
+  const src = map?.getSource('route'); if (!src) return;
+  src.setData({ type: 'FeatureCollection', features: coords.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }] : [] });
+  if (color) { map.setPaintProperty('route-glow', 'line-color', color); map.setPaintProperty('route-core', 'line-color', color); }
+}
+
+function makeMarkerEl(id) {
+  const el = document.createElement('div');
+  el.className = 'bus';
+  el.innerHTML = '<div class="sh"></div><div class="cone"></div><div class="orb"><span></span></div><div class="late"></div>';
+  el.addEventListener('click', e => { e.stopPropagation(); selectVehicle(id); });
+  return el;
+}
+function styleMarker(id, el) {
+  const v = S.vehicles.get(id); if (!v) return;
+  const c = lineColor(v.line);
+  el.style.setProperty('--c', c);
+  el.style.setProperty('--fg', lineFg(v.line));
+  const span = el.querySelector('.orb span');
+  if (span.textContent !== v.line) { span.textContent = v.line; span.className = v.line.length > 2 ? 'w' : ''; }
+  const h = headingOf(v);
+  el.classList.toggle('nohead', h == null);
+  if (h != null) el.style.setProperty('--h', h.toFixed(1));
+  el.classList.toggle('isLate', v.delay >= 180);
+  const sel = S.focus?.type === 'vehicle' && S.focus.id === id;
+  el.classList.toggle('sel', sel);
+  const fl = S.lineFilter, focusLine = S.focus?.type === 'vehicle' ? S.vehicles.get(S.focus.id)?.line : null;
+  const dim = (fl && lineKey(v.line) !== lineKey(fl) && !sel) || (focusLine && !sel && lineKey(v.line) !== lineKey(focusLine));
+  el.classList.toggle('dim', !!dim);
+  el.classList.toggle('ghosted', !dim && !v.monitored);
+}
+
+function syncMarkers() {
+  if (!map) return;
+  const t = performance.now();
+  for (const [id, v] of S.vehicles) {
+    let m = S.markers.get(id);
+    if (!m) {
+      const el = makeMarkerEl(id);
+      const mk = new maplibregl.Marker({ element: el, anchor: 'center', pitchAlignment: 'viewport', rotationAlignment: 'viewport' })
+        .setLngLat(v.pos).addTo(map);
+      m = { mk, el, cur: v.pos };
+      S.markers.set(id, m);
+    } else {
+      S.anim.set(id, { from: m.cur, to: v.pos, t0: t, dur: 3600 });
+    }
+    styleMarker(id, m.el);
+  }
+  for (const [id, m] of S.markers) if (!S.vehicles.has(id)) { m.mk.remove(); S.markers.delete(id); S.anim.delete(id); }
+  if (!animating) { animating = true; requestAnimationFrame(animate); }
+}
+let animating = false;
+function animate(t) {
+  for (const [id, a] of S.anim) {
+    const m = S.markers.get(id); if (!m) { S.anim.delete(id); continue; }
+    const k = clamp((t - a.t0) / a.dur, 0, 1), e = k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+    m.cur = [a.from[0] + (a.to[0] - a.from[0]) * e, a.from[1] + (a.to[1] - a.from[1]) * e];
+    m.mk.setLngLat(m.cur);
+    if (k >= 1) S.anim.delete(id);
+  }
+  if (S.anim.size) requestAnimationFrame(animate); else animating = false;
+}
+
+function renderBeacons() {
+  if (!map) return;
+  const want = new Set(S.favs.map(f => f.stop));
+  if (S.focus?.type === 'stop') want.add(S.focus.id);
+  for (const [code, b] of S.beacons) if (!want.has(code)) { b.remove(); S.beacons.delete(code); }
+  for (const code of want) {
+    const st = S.stops.get(code); if (!st) continue;
+    let b = S.beacons.get(code);
+    if (!b) {
+      const el = document.createElement('div');
+      el.className = 'beacon';
+      el.innerHTML = `<div class="tag">${ICON.bus.replace('<svg', '<svg width="11" height="11" style="fill:#fff"')}<span></span></div><div class="pole"></div><div class="foot"></div>`;
+      el.querySelector('span').textContent = st.name;
+      el.addEventListener('click', e => { e.stopPropagation(); selectStop(code); });
+      b = new maplibregl.Marker({ element: el, anchor: 'bottom', pitchAlignment: 'viewport', rotationAlignment: 'viewport' }).setLngLat(st.pos).addTo(map);
+      S.beacons.set(code, b);
+    }
+    b.getElement().classList.toggle('hl', S.focus?.type === 'stop' && S.focus.id === code);
+  }
+}
+
+function sheetPadding() { return { top: 60, bottom: Math.round(sheetVisible() + 20), left: 20, right: 20 }; }
+
+function followFocus(first) {
+  if (S.focus?.type !== 'vehicle' || !S.follow || !map) return;
+  const v = S.vehicles.get(S.focus.id); if (!v) return;
+  const h = headingOf(v);
+  map.easeTo({
+    center: v.pos, bearing: h ?? map.getBearing(), pitch: 64,
+    zoom: first ? Math.max(map.getZoom(), 15.6) : map.getZoom(),
+    padding: sheetPadding(), duration: first ? 1200 : 3400, easing: x => x
+  });
+}
+
+// ---------- GPS ----------
+function startGPS() {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition(p => {
+    if (p.coords.accuracy > 200) return;
+    const first = !S.me;
+    S.me = [p.coords.longitude, p.coords.latitude];
+    if (!S.meMarker && map) {
+      const el = document.createElement('div'); el.className = 'me';
+      S.meMarker = new maplibregl.Marker({ element: el }).setLngLat(S.me).addTo(map);
+    } else S.meMarker?.setLngLat(S.me);
+    if (first && !S.focus && dist(S.me, TURKU) < 40000) {
+      map?.easeTo({ center: S.me, zoom: 15, pitch: 60, padding: sheetPadding(), duration: 1400 });
+    }
+    if (first) { if (S.view === 'home') render(); pollDepartures(); } else renderDynamic();
+  }, err => { if (err.code === 1) { S.gpsDenied = true; renderDynamic(); } },
+  { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+
+// ---------- bottom sheet ----------
+const sheet = $('#sheet'), body = $('#sheetBody');
+const snaps = () => { const H = sheet.offsetHeight; return [Math.min(190, H), Math.round(innerHeight * .5), H]; };
+let snapIdx = 1;
+function sheetVisible() { return snaps()[snapIdx]; }
+function setSnap(i, anim = true) {
+  snapIdx = clamp(i, 0, 2);
+  sheet.classList.toggle('anim', anim);
+  sheet.style.transform = `translateY(${sheet.offsetHeight - snaps()[snapIdx]}px)`;
+}
+(function dragSheet() {
+  let y0 = 0, t0 = 0, start = 0, dragging = false;
+  const down = e => {
+    if (e.target.closest('button,input,a')) return;
+    dragging = true; y0 = e.clientY; t0 = performance.now();
+    start = sheet.offsetHeight - snaps()[snapIdx];
+    sheet.classList.remove('anim');
+    if (e.currentTarget === $('#grab')) e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const move = e => {
+    if (!dragging) return;
+    const y = clamp(start + e.clientY - y0, 0, sheet.offsetHeight - 120);
+    sheet.style.transform = `translateY(${y}px)`;
+  };
+  const up = e => {
+    if (!dragging) return; dragging = false;
+    const dy = e.clientY - y0, v = dy / Math.max(1, performance.now() - t0);
+    const visible = sheet.offsetHeight - clamp(start + dy, 0, sheet.offsetHeight);
+    let i = snaps().map((s, k) => [Math.abs(s - visible), k]).sort((a, b) => a[0] - b[0])[0][1];
+    if (Math.abs(v) > .6) i = clamp(snapIdx + (v > 0 ? -1 : 1), 0, 2);
+    setSnap(i);
+  };
+  for (const el of [$('#grab')]) {
+    el.addEventListener('pointerdown', down); el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  }
+  body.addEventListener('pointerdown', e => { if (e.target.closest('.hdr') && !e.target.closest('button,input,a')) { down(e); body.setPointerCapture?.(e.pointerId); } });
+  body.addEventListener('pointermove', move);
+  body.addEventListener('pointerup', up);
+  body.addEventListener('pointercancel', up);
+  addEventListener('resize', () => setSnap(snapIdx, false));
+})();
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+// ---------- selection ----------
+async function selectVehicle(id) {
+  const v = S.vehicles.get(id); if (!v) return;
+  S.focus = { type: 'vehicle', id }; S.follow = true; S.view = 'vehicle';
+  if (snapIdx === 2) setSnap(1);
+  setRoute([]);
+  for (const [vid, m] of S.markers) styleMarker(vid, m.el);
+  renderBeacons(); render(); followFocus(true);
+  const shape = await shapeFor(v.trip);
+  if (S.focus?.id === id) setRoute(shape, lineColor(v.line));
+}
+function selectStop(code) {
+  const st = S.stops.get(code); if (!st) return;
+  S.focus = { type: 'stop', id: code }; S.view = 'stop';
+  if (snapIdx === 2) setSnap(1);
+  setRoute([]);
+  for (const [vid, m] of S.markers) styleMarker(vid, m.el);
+  renderBeacons(); render();
+  map?.easeTo({ center: st.pos, zoom: Math.max(map.getZoom(), 16), pitch: 60, padding: sheetPadding(), duration: 1100 });
+  departures(code, 5).then(renderDynamic);
+}
+function closeFocus() {
+  S.focus = null; S.view = 'home'; setRoute([]);
+  for (const [vid, m] of S.markers) styleMarker(vid, m.el);
+  renderBeacons(); render();
+}
+
+// ---------- rendering ----------
+function render() {
+  S.bus3d?.dispose(); S.bus3d = null;
+  if (S.view === 'vehicle') renderVehicle();
+  else if (S.view === 'stop') renderStop();
+  else if (S.view === 'add1') renderAddStop();
+  else if (S.view === 'add2') renderAddLine();
+  else if (S.view === 'add3') renderAddConfig();
+  else renderHome();
+  body.scrollTop = 0;
+}
+function renderDynamic() {
+  if (S.view === 'home') { const d = $('#homeDyn'); if (d && !S.query) d.innerHTML = homeDyn(); $('#status') && ($('#status').innerHTML = statusHTML()); }
+  else if (S.view === 'vehicle') { const d = $('#vDyn'); if (d) d.innerHTML = vehicleDyn(); }
+  else if (S.view === 'stop') { const d = $('#sDyn'); if (d) d.innerHTML = stopDyn(); }
+}
+
+function statusHTML() {
+  if (!S.lastUpdate) return '<i class="dot"></i>Yhdistetään…';
+  if (!S.online) return '<i class="dot off"></i>Ei yhteyttä · yritetään uudelleen';
+  const n = [...S.vehicles.values()].filter(v => v.monitored).length;
+  return `<i class="dot"></i>Live · ${n} bussia liikkeellä · ${Math.max(0, Math.round((Date.now() - S.lastUpdate) / 1000))} s sitten`;
+}
+
+function renderHome() {
+  body.innerHTML = `
+    <div class="hdr"><div class="t"><div class="brand">Kulku</div><div class="status" id="status">${statusHTML()}</div></div>
+      <button class="cbtn" data-act="add" aria-label="Lisää oma bussi">+</button></div>
+    <label class="search">${ICON.search}<input id="q" type="search" placeholder="Hae linjaa tai pysäkkiä" autocomplete="off" value="${esc(S.query)}"></label>
+    <div id="homeDyn">${S.query ? searchHTML(S.query) : homeDyn()}</div>`;
+  $('#q').addEventListener('input', e => {
+    S.query = e.target.value.trim();
+    $('#homeDyn').innerHTML = S.query ? searchHTML(S.query) : homeDyn();
+  });
+}
+
+function homeDyn() {
+  let h = '';
+  if (S.lineFilter) h += `<div class="card chipbar" style="--tint:${lineColor(S.lineFilter)};margin-top:12px">${badge(S.lineFilter, 's')}
+    <span class="grow small b">Kartalla vain linja ${esc(S.lineFilter)}</span><button class="ghost" data-act="clearfilter">Näytä kaikki</button></div>`;
+  h += '<div class="sec">Omat bussit</div>';
+  if (!S.favs.length) {
+    h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
+      <div class="small muted">Valitse pysäkki ja linja. Kulku kertoo, milloin lähteä ja ehditkö kävellen.</div></div></div>`;
+  } else h += S.favs.map(favCard).join('');
+  if (S.me) {
+    h += '<div class="sec">Lähellä sinua</div>';
+    const near = nearestStops(4);
+    h += near.length ? near.map(nearCard).join('') : '<div class="small muted">Ladataan pysäkkejä…</div>';
+  } else if (S.gpsDenied) {
+    h += `<div class="card small" style="--tint:var(--warn);margin-top:14px">Salli sijainti (Asetukset → Tietosuoja → Sijaintipalvelut → Safari), niin näet kävelyajan ja milloin lähteä.</div>`;
+  }
+  return h;
+}
+
+function ring(progress, color, big, unit) {
+  const r = 36, C = 2 * Math.PI * r, p = clamp(progress, .02, 1);
+  return `<div class="ring" style="--pc:${color}"><svg viewBox="0 0 80 80"><circle class="bgc" cx="40" cy="40" r="${r}" fill="none" stroke-width="7"/>
+    <circle class="fg" cx="40" cy="40" r="${r}" fill="none" stroke-width="7" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}"/></svg>
+    <div class="c"><div class="big ${big.length > 2 ? 'w' : ''}">${esc(big)}</div>${unit ? `<div class="u">${unit}</div>` : ''}</div></div>`;
+}
+
+function favCard(f, idx) {
+  const dep = S.dep.get(f.stop)?.list;
+  const stop = S.stops.get(f.stop), w = walkTo(stop), t = now();
+  const visits = (dep || []).filter(v => lineKey(v.line) === lineKey(f.line) && (!f.head || v.dest === f.head) && v.exp - t > -60).slice(0, 4);
+  const plans = visits.map(v => plan(v, w, f.buffer ?? 1));
+  const p = plans.find(x => x.pace !== 'missed' && x.until > -30);
+  const missed = plans[0]?.pace === 'missed' ? plans[0] : null;
+  const next = p ? plans.find(x => x.visit.exp > p.visit.exp) : null;
+  const pc = p?.pace ? PACE[p.pace].c : lineColor(f.line);
+  let h = `<div class="card fav tap" style="--tint:${pc}" data-act="fav" data-i="${idx}">
+    <div class="row">${badge(f.line)}<div class="grow">${f.label ? `<div class="label">${esc(f.label)}</div>` : ''}
+      <div class="stopn">${esc(f.name)}</div>${f.head ? `<div class="small muted">→ ${esc(f.head)}</div>` : ''}</div>
+      ${S.confirmDel === idx ? `<button class="cbtn" data-act="delfav" data-i="${idx}" style="width:70px;border-radius:18px;font-size:12px;font-weight:700;color:var(--bad)">Poista?</button>`
+        : `<button class="cbtn" data-act="delfav" data-i="${idx}" aria-label="Poista suosikki">${ICON.close}</button>`}</div>`;
+  if (!p) {
+    h += `<div class="small muted" style="margin-top:12px">${dep ? 'Ei lähtöjä seuraavan tunnin aikana.' : 'Haetaan lähtöjä…'}</div></div>`;
+    return h;
+  }
+  let big, unit = 'min', cap;
+  if (p.pace === 'relaxed') { big = String(mins(p.untilLeave)); cap = `Lähde klo ${fmtClock(p.leaveAt)}`; }
+  else if (p.pace === 'leaveNow') { big = 'NYT'; unit = ''; cap = 'Lähde nyt'; }
+  else if (p.pace === 'atStop') { big = String(mins(p.until)); cap = 'Bussi tulee pysäkille'; }
+  else { big = String(mins(p.until)); cap = 'Bussi lähtee'; }
+  const remaining = p.pace === 'relaxed' ? p.untilLeave : p.until;
+  const live = p.visit.veh && S.vehicles.has(p.visit.veh);
+  h += `<div class="main">${ring(remaining / 900, pc, big, unit)}<div class="grow"><div class="small muted">${cap}</div>
+      ${p.pace ? `<div class="verdict" style="--pc:${pc}">${PACE[p.pace].i}${PACE[p.pace].t}</div>` : '<div class="muted b">Sijainti ei käytössä</div>'}</div></div>
+    <div class="facts"><span class="f b">${ICON.bus}${fmtClock(p.visit.exp)}</span>
+      <span class="pill" style="--pc:${delayColor(p.visit.delay)}"><i></i>${fmtDelay(p.visit.delay)}</span>
+      ${w ? `<span class="f muted">${ICON.walk}${fmtDur(w.seconds)} · ${fmtDist(w.meters)}</span>` : ''}</div>
+    <div class="next">${next ? `<span>Seuraava ${fmtClock(next.visit.exp)}</span>` : ''}${missed ? `<span>· ${fmtClock(missed.visit.exp)} menee ohi</span>` : ''}
+      ${live ? '<span class="go">Näytä kartalla ›</span>' : ''}</div></div>`;
+  return h;
+}
+
+function nearCard(st) {
+  const w = walkTo(st), list = S.dep.get(st.code)?.list, t = now();
+  const up = (list || []).filter(v => v.exp > t).slice(0, 5);
+  return `<div class="card tap" data-act="stop" data-code="${esc(st.code)}" style="padding:14px">
+    <div class="row"><div class="grow"><div class="b">${esc(st.name)}</div>
+    ${w ? `<div class="tiny muted">${fmtDur(w.seconds)} kävelyä · ${fmtDist(w.meters)}</div>` : ''}</div><span class="chev">›</span></div>
+    <div class="chips">${list ? (up.length ? up.map(v => `<span class="chip">${badge(v.line, 's')}<span style="color:${v.delay >= 120 ? 'var(--hot)' : '#fff'}">${fmtDur(v.exp - t)}</span></span>`).join('')
+      : '<span class="tiny muted">Ei lähtöjä lähiaikoina</span>') : '<span class="tiny muted">Haetaan…</span>'}</div></div>`;
+}
+
+function searchHTML(q) {
+  const ql = q.toLowerCase();
+  const lines = [...S.routes.values()].filter(r => r.line.toLowerCase().startsWith(ql) || r.name.toLowerCase().includes(ql))
+    .sort((a, b) => a.line.localeCompare(b.line, 'fi', { numeric: true })).slice(0, 8);
+  const stops = searchStops(q, 25);
+  let h = '';
+  if (lines.length) h += '<div class="sec">Linjat</div>' + lines.map(r => {
+    const n = [...S.vehicles.values()].filter(v => lineKey(v.line) === lineKey(r.line)).length;
+    return `<div class="li" data-act="line" data-line="${esc(r.line)}">${badge(r.line)}<div class="grow small">${esc(r.name)}</div><span class="tiny muted">${n} liikkeellä</span></div>`;
+  }).join('');
+  if (stops.length) h += '<div class="sec">Pysäkit</div>' + stops.map(s => stopLi(s, 'stop')).join('');
+  if (!h) h = `<div class="small muted" style="margin-top:16px">${S.stopList.length ? `Ei tuloksia haulle "${esc(q)}"` : 'Ladataan pysäkkejä…'}</div>`;
+  return h;
+}
+function searchStops(q, n) {
+  const ql = q.toLowerCase();
+  const exact = S.stopList.filter(s => s.code.toLowerCase() === ql);
+  const named = S.stopList.filter(s => s.name.toLowerCase().includes(ql))
+    .sort((a, b) => (b.name.toLowerCase().startsWith(ql) - a.name.toLowerCase().startsWith(ql)) || a.name.localeCompare(b.name, 'fi'));
+  return [...exact, ...named].slice(0, n);
+}
+function stopLi(s, act) {
+  const d = S.me ? fmtDist(dist(S.me, s.pos)) : '';
+  return `<div class="li" data-act="${act}" data-code="${esc(s.code)}"><span class="ico">${ICON.bus}</span>
+    <div class="grow"><div class="b small">${esc(s.name)}</div><div class="tiny muted">Pysäkki ${esc(s.code)}</div></div>
+    <span class="tiny muted">${d}</span><span class="chev">›</span></div>`;
+}
+
+// Vehicle view
+function renderVehicle() {
+  const v = S.vehicles.get(S.focus.id);
+  if (!v) { body.innerHTML = `<div class="hdr"><div class="t b">Bussi ei ole enää linjalla</div><button class="cbtn" data-act="close">${ICON.close}</button></div>`; return; }
+  const c = lineColor(v.line);
+  body.innerHTML = `
+    <div class="hdr vhdr">${badge(v.line, 'l')}<div class="t"><h2>${esc(v.dest)}</h2>${v.origin ? `<div class="small muted">Lähtöpaikka ${esc(v.origin)}</div>` : ''}</div>
+      <button class="cbtn" data-act="close" aria-label="Sulje">${ICON.close}</button></div>
+    <div id="bus3d" style="--c:${c}"></div>
+    <div id="vDyn">${vehicleDyn()}</div>`;
+  S.bus3d = mountBus3D($('#bus3d'), { color: c, line: v.line, dest: v.dest });
+}
+function vehicleDyn() {
+  const v = S.vehicles.get(S.focus?.id);
+  if (!v) return '<div class="card small muted">Bussi ei ole enää linjalla.</div>';
+  const c = lineColor(v.line), sp = S.speed.get(v.id);
+  const state = !v.monitored ? 'Ei seurannassa' : v.congestion ? 'Ruuhkaa' : v.atStop ? 'Pysäkillä' : 'Ajossa';
+  let h = `<div class="stats">
+    <div class="stat"><div class="k">Aikataulu</div><div class="v" style="color:${delayColor(v.delay)}">${Math.abs(v.delay) < 60 ? 'Ajoissa' : fmtDelayShort(v.delay)}</div></div>
+    <div class="stat"><div class="k">Nopeus</div><div class="v">${v.atStop ? 'Pysäkillä' : sp != null ? Math.round(sp) + ' km/h' : '–'}</div></div>
+    <div class="stat"><div class="k">Tila</div><div class="v">${state}</div></div></div>
+    <button class="follow ${S.follow ? 'on' : ''}" data-act="follow"><span class="grow">${S.follow ? 'Kamera seuraa bussia' : 'Seuraa bussia kameralla'}</span><span>${S.follow ? '◉' : '○'}</span></button>`;
+  // Favourite stop on this route: when to leave.
+  for (const call of v.onward) {
+    const f = S.favs.find(x => x.stop === call.code && lineKey(x.line) === lineKey(v.line));
+    if (!f) continue;
+    const w = walkTo(S.stops.get(call.code));
+    const p = plan({ exp: call.exp }, w, f.buffer ?? 1);
+    const pc = p.pace ? PACE[p.pace].c : 'var(--accent)';
+    h += `<div class="card banner" style="--tint:${pc};margin-top:12px"><div class="bi" style="--pc:${pc}">${p.pace ? PACE[p.pace].i : ICON.star}</div>
+      <div class="grow"><div class="small muted">Pysäkillä ${esc(f.name)} klo ${fmtClock(call.exp)}</div>
+      <div class="verdict" style="--pc:${pc};font-size:18px">${p.pace === 'relaxed' ? `Lähde ${fmtDur(p.untilLeave)} päästä` : p.pace ? PACE[p.pace].t : `Saapuu ${fmtDur(p.until)} päästä`}</div></div></div>`;
+    break;
+  }
+  const favStops = new Set(S.favs.map(f => f.stop));
+  h += `<div class="sec">Seuraavat pysäkit</div><div class="tl" style="--c:${c}">
+    <div class="now"><div class="nowdot"><i></i></div><div class="grow"><div class="tiny b" style="color:${c}">${v.atStop ? 'Pysäkillä nyt' : 'Matkalla'}</div>
+    <div class="b small">${v.nextName ? (v.atStop ? esc(v.nextName) : 'Seuraavaksi ' + esc(v.nextName)) : ''}</div></div>
+    <div class="num small">${v.nextT ? fmtClock(v.nextT) : ''}</div></div>`;
+  h += v.onward.slice(0, 16).map(o => {
+    const d = (o.exp || 0) - (o.aimed || o.exp || 0), fav = favStops.has(o.code);
+    return `<div class="st ${fav ? 'favst' : ''}" data-act="stop" data-code="${esc(o.code)}"><div class="rail"><b></b></div>
+      <div class="n">${fav ? '★ ' : ''}${esc(o.name)}</div>${Math.abs(d) >= 60 ? `<span class="tiny b" style="color:${delayColor(d)}">${fmtDelayShort(d)}</span>` : ''}
+      <div class="tm">${fmtClock(o.exp)}</div></div>`;
+  }).join('') + '</div>';
+  return h;
+}
+
+// Stop view
+function renderStop() {
+  const st = S.stops.get(S.focus.id), w = walkTo(st);
+  body.innerHTML = `<div class="hdr"><div class="t"><div class="brand" style="font-size:24px">${esc(st?.name || S.focus.id)}</div>
+    <div class="small muted">Pysäkki ${esc(S.focus.id)}${w ? ` · ${fmtDur(w.seconds)} kävelyä · ${fmtDist(w.meters)}` : ''}</div></div>
+    <button class="cbtn" data-act="close" aria-label="Sulje">${ICON.close}</button></div>
+    <div class="sec">Lähdöt</div><div id="sDyn">${stopDyn()}</div>`;
+}
+function stopDyn() {
+  const code = S.focus?.id, list = S.dep.get(code)?.list, st = S.stops.get(code), w = walkTo(st), t = now();
+  if (!list) return '<div class="small muted">Haetaan lähtöjä…</div>';
+  const up = list.filter(v => v.exp - t > -30).slice(0, 20);
+  if (!up.length) return '<div class="small muted">Ei lähtöjä seuraavan tunnin aikana.</div>';
+  return up.map(v => {
+    const p = plan(v, w, 1), fav = !!findFav(v.line, code, v.dest), live = v.veh && S.vehicles.has(v.veh);
+    return `<div class="dep" ${live ? `data-act="veh" data-id="${esc(v.veh)}" style="cursor:pointer"` : ''}>${badge(v.line)}
+      <div class="grow"><div class="b" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(v.dest)}</div>
+      <div class="meta"><span class="num">${fmtClock(v.exp)}</span>${Math.abs(v.delay) >= 60 ? `<b style="color:${delayColor(v.delay)}">${fmtDelayShort(v.delay)}</b>` : ''}
+      ${live ? ICON.live : ''}${p.pace ? `<b style="color:${PACE[p.pace].c}">${PACE[p.pace].t}</b>` : ''}</div></div>
+      <div class="mins" style="color:${p.until < 120 ? 'var(--accent)' : '#fff'}">${p.until < 60 ? 'Nyt' : mins(p.until) + ' min'}</div>
+      <button class="star ${fav ? 'on' : ''}" data-act="star" data-line="${esc(v.line)}" data-dest="${esc(v.dest)}" aria-label="Suosikki">${ICON.star}</button></div>`;
+  }).join('');
+}
+
+// Add favourite: stop → line → settings
+function renderAddStop() {
+  body.innerHTML = `<div class="hdr"><button class="ghost" data-act="home">Peruuta</button><div class="t b" style="text-align:center">Valitse pysäkki</div><span style="width:50px"></span></div>
+    <label class="search">${ICON.search}<input id="aq" type="search" placeholder="Pysäkin nimi tai numero" autocomplete="off"></label>
+    <div id="aList">${addStopList('')}</div>`;
+  $('#aq').addEventListener('input', e => { $('#aList').innerHTML = addStopList(e.target.value.trim()); });
+}
+function addStopList(q) {
+  if (q) { const r = searchStops(q, 40); return r.length ? r.map(s => stopLi(s, 'pickstop')).join('') : '<div class="small muted" style="margin-top:14px">Ei tuloksia.</div>'; }
+  const near = nearestStops(8);
+  return near.length ? '<div class="sec">Lähimmät pysäkit</div>' + near.map(s => stopLi(s, 'pickstop')).join('')
+    : '<div class="small muted" style="margin-top:14px">Hae pysäkkiä nimellä tai numerolla.</div>';
+}
+async function renderAddLine() {
+  const st = S.stops.get(S.addStop);
+  body.innerHTML = `<div class="hdr"><button class="ghost" data-act="add">‹ Takaisin</button><div class="t b" style="text-align:center">${esc(st.name)}</div><span style="width:60px"></span></div>
+    <div class="sec">Linjat, jotka lähtevät tältä pysäkiltä</div><div id="lines"><div class="small muted">Haetaan linjoja…</div></div>
+    <div class="sec">Puuttuuko linja?</div><div class="row"><label class="field grow" style="margin:0"><input id="ml" placeholder="Linjan numero, esim. 9A" autocapitalize="characters"></label>
+    <button class="cbtn" data-act="manualline" style="width:48px;height:48px;border-radius:14px">›</button></div>
+    <div class="tiny muted" style="margin-top:8px">Lista perustuu seuraavan tunnin lähtöihin.</div>`;
+  const list = await departures(S.addStop, 30);
+  const seen = new Map();
+  for (const v of list) seen.set(lineKey(v.line) + '|' + v.dest, { line: v.line, dest: v.dest });
+  const opts = [...seen.values()].sort((a, b) => a.line.localeCompare(b.line, 'fi', { numeric: true }) || a.dest.localeCompare(b.dest, 'fi'));
+  const el = $('#lines'); if (!el) return;
+  el.innerHTML = opts.length ? opts.map(o => `<div class="li" data-act="pickline" data-line="${esc(o.line)}" data-dest="${esc(o.dest)}">${badge(o.line)}
+    <div class="grow b small">→ ${esc(o.dest)}</div><span class="chev">›</span></div>`).join('') : '<div class="small muted">Ei lähtöjä juuri nyt. Syötä linja alle.</div>';
+}
+function renderAddConfig() {
+  const st = S.stops.get(S.addStop), { line, dest } = S.addLine;
+  S.addBuffer = S.addBuffer ?? 1;
+  body.innerHTML = `<div class="hdr"><button class="ghost" data-act="back2">‹ Takaisin</button><div class="t b" style="text-align:center">Linja ${esc(line)}</div><span style="width:60px"></span></div>
+    <div class="card row" style="--tint:${lineColor(line)}">${badge(line, 'l')}<div><div class="b">${esc(st.name)}</div><div class="small muted">${dest ? '→ ' + esc(dest) : 'Kaikki suunnat'}</div></div></div>
+    <label class="field"><span>Nimi (valinnainen)</span><input id="flabel" placeholder="esim. Töihin" maxlength="24"></label>
+    <div class="field"><span>Varmuusmarginaali: aika pysäkillä ennen bussia</span>
+      <div class="stepper"><button data-act="buf" data-d="-1">−</button><b id="bufv">${S.addBuffer} min</b><button data-act="buf" data-d="1">+</button></div></div>
+    <button class="primary" data-act="savefav">★ Tallenna omaksi bussiksi</button>`;
+}
+
+// ---------- events ----------
+body.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act;
+  if (a === 'add') { S.view = 'add1'; S.addStop = null; S.addBuffer = 1; setSnap(2); render(); }
+  else if (a === 'home') { S.view = 'home'; render(); }
+  else if (a === 'close') closeFocus();
+  else if (a === 'stop') selectStop(el.dataset.code);
+  else if (a === 'veh') selectVehicle(el.dataset.id);
+  else if (a === 'line') { S.lineFilter = el.dataset.line; S.query = ''; for (const [id, m] of S.markers) styleMarker(id, m.el); render(); fitLine(S.lineFilter); }
+  else if (a === 'clearfilter') { S.lineFilter = null; for (const [id, m] of S.markers) styleMarker(id, m.el); renderDynamic(); }
+  else if (a === 'follow') { S.follow = !S.follow; renderDynamic(); followFocus(true); }
+  else if (a === 'fav') {
+    if (e.target.closest('[data-act="delfav"]')) return;
+    const f = S.favs[+el.dataset.i]; if (!f) return;
+    const t = now(), w = walkTo(S.stops.get(f.stop));
+    const v = (S.dep.get(f.stop)?.list || []).filter(x => lineKey(x.line) === lineKey(f.line) && (!f.head || x.dest === f.head) && x.exp - t > -30)
+      .map(x => plan(x, w, f.buffer ?? 1)).find(p => p.pace !== 'missed');
+    if (v?.visit.veh && S.vehicles.has(v.visit.veh)) selectVehicle(v.visit.veh); else selectStop(f.stop);
+  }
+  else if (a === 'delfav') {
+    e.stopPropagation();
+    const f = S.favs[+el.dataset.i]; if (!f) return;
+    const i = +el.dataset.i;
+    if (S.confirmDel === i) { S.confirmDel = null; S.favs.splice(i, 1); saveFavs(); renderBeacons(); renderDynamic(); toast('Poistettu omista busseista'); }
+    else { S.confirmDel = i; renderDynamic(); clearTimeout(S.confirmT); S.confirmT = setTimeout(() => { S.confirmDel = null; renderDynamic(); }, 3500); }
+  }
+  else if (a === 'star') {
+    e.stopPropagation();
+    const code = S.focus.id, line = el.dataset.line, dest = el.dataset.dest, f = findFav(line, code, dest);
+    if (f) { S.favs = S.favs.filter(x => x !== f); toast('Poistettu omista busseista'); }
+    else { S.favs.push({ line, stop: code, name: S.stops.get(code)?.name || code, head: dest, buffer: 1 }); toast(`Linja ${line} lisätty omiin busseihin`); }
+    saveFavs(); renderBeacons(); renderDynamic();
+  }
+  else if (a === 'pickstop') { S.addStop = el.dataset.code; S.view = 'add2'; render(); }
+  else if (a === 'pickline') { S.addLine = { line: el.dataset.line, dest: el.dataset.dest }; S.view = 'add3'; render(); }
+  else if (a === 'manualline') { const l = $('#ml').value.trim().toUpperCase(); if (l) { S.addLine = { line: l, dest: '' }; S.view = 'add3'; render(); } }
+  else if (a === 'back2') { S.view = 'add2'; render(); }
+  else if (a === 'buf') { S.addBuffer = clamp(S.addBuffer + +el.dataset.d, 0, 10); $('#bufv').textContent = S.addBuffer + ' min'; }
+  else if (a === 'savefav') {
+    const st = S.stops.get(S.addStop), { line, dest } = S.addLine;
+    if (!findFav(line, st.code, dest)) S.favs.push({ line, stop: st.code, name: st.name, head: dest || '', buffer: S.addBuffer, label: $('#flabel').value.trim() });
+    saveFavs(); S.view = 'home'; setSnap(1); render(); renderBeacons(); pollDepartures(true); toast('Tallennettu ★');
+  }
+});
+
+function fitLine(line) {
+  const pts = [...S.vehicles.values()].filter(v => lineKey(v.line) === lineKey(line)).map(v => v.pos);
+  if (!pts.length || !map) return;
+  const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+  map.fitBounds(b, { padding: sheetPadding(), maxZoom: 15, pitch: 55, duration: 1200 });
+}
+
+$('#btnLocate').addEventListener('click', () => {
+  if (!S.me) { toast(S.gpsDenied ? 'Sijainti ei ole sallittu' : 'Haetaan sijaintia…'); startGPS(); return; }
+  map.easeTo({ center: S.me, zoom: Math.max(map.getZoom(), 15.5), padding: sheetPadding(), duration: 900 });
+});
+$('#btnPitch').addEventListener('click', () => {
+  const flat = map.getPitch() < 20;
+  map.easeTo({ pitch: flat ? 62 : 0, duration: 800 });
+  $('#btnPitch span').textContent = flat ? '3D' : '2D';
+});
+$('#btnNorth').addEventListener('click', () => map.easeTo({ bearing: 0, duration: 700 }));
+
+// ---------- loops ----------
+async function pollDepartures(force) {
+  const codes = new Set(S.favs.map(f => f.stop));
+  if (S.view === 'home' && snapIdx > 0) nearestStops(4).forEach(s => codes.add(s.code));
+  if (S.focus?.type === 'stop') codes.add(S.focus.id);
+  await Promise.all([...codes].map(c => departures(c, force ? 0 : 10)));
+  renderDynamic();
+}
+
+async function main() {
+  setSnap(1, false);
+  render();
+  loadStatic();
+  await initMap();
+  startGPS();
+  await refreshVehicles();
+  setInterval(() => { if (!document.hidden) refreshVehicles(); }, 4000);
+  pollDepartures(true);
+  setInterval(() => { if (!document.hidden) pollDepartures(); }, 12000);
+  setInterval(() => { if (!document.hidden && S.view !== 'add1' && S.view !== 'add2' && S.view !== 'add3') renderDynamic(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshVehicles(); pollDepartures(true); } });
+}
+main();
