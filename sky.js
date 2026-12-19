@@ -1,3 +1,4 @@
+import { tintBuildings } from './buildings.js?v=5';
 // Real sun position, live Turku weather, and rain/snow falling over the 3D map.
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 
@@ -23,6 +24,9 @@ const mix = (a, b, t) => {
 };
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+/** 0 at night … 1 by day, from the real sun over Turku. */
+export function sunDay() { return smooth(-6, 12, sunPosition(new Date(), 60.4518, 22.2666).altitude); }
+
 /** Light, sky and building colours that follow the real sun, still in a dark theme. */
 export function applySun(map, weather) {
   const sun = sunPosition(new Date(), 60.4518, 22.2666);
@@ -33,15 +37,11 @@ export function applySun(map, weather) {
     map.setLight({
       anchor: 'map',
       position: [1.4, sun.altitude > -4 ? sun.azimuth : 200, Math.min(85, Math.max(15, 90 - Math.max(sun.altitude, 8)))],
-      color: golden > .3 ? mix('fff2dc', 'ffa065', golden) : day > .5 ? '#fff4e2' : '#8da2ff',
+      color: golden > .3 ? mix('fff2dc', 'ffa065', golden * .5) : day > .5 ? '#fff4e2' : '#8da2ff',
       intensity: .18 + day * (.42 - cloudy * .2)
     });
   } catch {}
-  if (map.getLayer('k-buildings')) {
-    const lo = mix('151c2c', '2a3550', day), mid = mix('1c2740', '3a4a6c', day), hi = mix('283a5e', '50648e', day);
-    map.setPaintProperty('k-buildings', 'fill-extrusion-color',
-      ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, lo, 25, mid, 80, hi]);
-  }
+  tintBuildings(map, day, mix);
   try {
     const horizon = golden > .2 ? mix('173352', 'c2603a', golden * .8) : mix('10233d', '35608f', day);
     map.setSky({

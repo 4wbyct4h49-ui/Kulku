@@ -1,7 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
 import { mountBus3D } from './bus3d.js';
-import { createBusLayer } from './bus3dmap.js?v=4';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation } from './sky.js?v=4';
+import { createBusLayer } from './bus3dmap.js?v=5';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=5';
+import { addBuildings } from './buildings.js?v=5';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -301,17 +302,7 @@ function decorateStyle() {
     if (l.type === 'fill-extrusion') map.setLayoutProperty(l.id, 'visibility', 'none');
     if (l.type === 'symbol' && /poi/.test(l.id)) map.setLayoutProperty(l.id, 'visibility', 'none');
   }
-  if (vec && !map.getLayer('k-buildings')) {
-    map.addLayer({
-      id: 'k-buildings', type: 'fill-extrusion', source: vec, 'source-layer': 'building', minzoom: 12.5,
-      paint: {
-        'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, '#151c2c', 25, '#1c2740', 80, '#283a5e'],
-        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 12.5, 0, 14.5, ['coalesce', ['get', 'render_height'], 8]],
-        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-        'fill-extrusion-opacity': 0.9, 'fill-extrusion-vertical-gradient': true
-      }
-    }, firstSymbol);
-  }
+  if (vec) addBuildings(map, vec, firstSymbol, sunDay());
   if (!map.getSource('route')) {
     map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, lineMetrics: true });
     map.addLayer({ id: 'route-glow', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
