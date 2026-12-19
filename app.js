@@ -1,5 +1,7 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
 import { mountBus3D } from './bus3d.js';
+import { createBusLayer } from './bus3dmap.js?v=4';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation } from './sky.js?v=4';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -69,8 +71,15 @@ const S = {
   dep: new Map(), shapes: new Map(),
   focus: null, follow: true, lineFilter: null, query: '',
   view: 'home', addStop: null, addLine: null,
-  beacons: new Map(), bus3d: null
+  beacons: new Map(), bus3d: null,
+  walk: new Map(), walkBusy: new Set(), weather: null,
+  meHist: [], meSpeed: 0, meHeading: null,
+  onboard: null, onboardDest: null, obManual: false, obScore: new Map(), obFar: 0, obWarned: null,
+  forceHero: null, addWhen: 'auto',
+  set: Object.assign({ bus3d: true, fx: true }, store.get('kulku.set', {}))
 };
+const saveSet = () => store.set('kulku.set', S.set);
+const WF = () => S.weather?.walkFactor || 1;
 const now = () => Date.now() / 1000 + S.offset;
 const lineKey = l => String(l || '').toUpperCase();
 function lineColor(l) { const r = S.routes.get(lineKey(l)); return vivid(r?.color); }
@@ -111,6 +120,7 @@ function applyStatic(d) {
   for (const [id, m] of S.markers) styleMarker(id, m.el);
   renderBeacons();
   render();
+  if (/^#(stop|fav)-/.test(location.hash)) handleHash();
 }
 
 function parseVehicle(id, v) {
@@ -142,6 +152,7 @@ async function refreshVehicles() {
     S.lastUpdate = Date.now(); S.online = true;
     syncMarkers();
     followFocus();
+    detectOnboard();
     renderDynamic();
   } catch { S.online = false; }
 }
@@ -193,10 +204,45 @@ async function shapeFor(trip) {
 }
 
 // ---------- walking + when to leave ----------
+// Walking time along real streets (OSRM foot routing on OpenStreetMap), cached per stop.
 function walkTo(stop) {
   if (!S.me || !stop) return null;
-  const straight = dist(S.me, stop.pos), meters = straight * 1.3;
-  return { meters, seconds: meters / WALK };
+  const c = S.walk.get(stop.code);
+  const fresh = c && dist(c.from, S.me) < 30 && Date.now() - c.t < 300000;
+  if (!fresh) fetchWalk(stop);
+  if (c && (fresh || (c.routed && dist(c.from, S.me) < 150))) return { ...c, seconds: c.sec * WF() };
+  const meters = dist(S.me, stop.pos) * 1.3;
+  return { meters, sec: meters / WALK, seconds: meters / WALK * WF(), routed: false, line: null };
+}
+async function fetchWalk(stop) {
+  if (S.walkBusy.has(stop.code) || S.walkBusy.size > 3) return;
+  const from = S.me;
+  if (dist(from, stop.pos) > 6000) return;
+  S.walkBusy.add(stop.code);
+  try {
+    const u = `https://routing.openstreetmap.de/routed-foot/route/v1/driving/${from[0].toFixed(6)},${from[1].toFixed(6)};${stop.pos[0]},${stop.pos[1]}?overview=full&geometries=geojson`;
+    const r = await fetch(u), d = await r.json(), rt = d.routes?.[0];
+    if (!rt) throw new Error('no route');
+    S.walk.set(stop.code, { from, t: Date.now(), meters: rt.distance, sec: Math.max(rt.duration, rt.distance / WALK), routed: true, line: rt.geometry.coordinates });
+  } catch {
+    const meters = dist(from, stop.pos) * 1.3;
+    S.walk.set(stop.code, { from, t: Date.now(), meters, sec: meters / WALK, routed: false, line: null });
+  } finally {
+    S.walkBusy.delete(stop.code);
+    renderDynamic(); updateWalkLine();
+  }
+}
+function walkTarget() {
+  if (S.focus?.type === 'stop') return S.stops.get(S.focus.id);
+  if (S.view === 'home' && !S.onboard) { const h = heroFav(); return h ? S.stops.get(h.stop) : null; }
+  return null;
+}
+function updateWalkLine() {
+  const src = map?.getSource('walk'); if (!src) return;
+  const st = walkTarget(), w = st && S.me ? S.walk.get(st.code) : null;
+  let coords = [];
+  if (st && S.me && dist(S.me, st.pos) < 4000) coords = w?.line ? [S.me, ...w.line, st.pos] : [S.me, st.pos];
+  src.setData({ type: 'FeatureCollection', features: coords.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }] : [] });
 }
 function plan(visit, walk, buffer = 1) {
   const t = now(), until = visit.exp - t;
@@ -206,8 +252,8 @@ function plan(visit, walk, buffer = 1) {
   if (walk.meters < 45) pace = until > -20 ? 'atStop' : 'missed';
   else if (untilLeave > 60) pace = 'relaxed';
   else if (until >= walk.seconds) pace = 'leaveNow';
-  else if (until >= walk.meters / BRISK) pace = 'brisk';
-  else if (until >= walk.meters / RUN) pace = 'run';
+  else if (until >= walk.meters / BRISK * WF()) pace = 'brisk';
+  else if (until >= walk.meters / RUN * WF()) pace = 'run';
   else pace = 'missed';
   return { visit, walk, pace, until, untilLeave, leaveAt };
 }
@@ -273,10 +319,41 @@ function decorateStyle() {
     map.addLayer({ id: 'route-core', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#5cdcff', 'line-width': 4.5 } }, firstSymbol);
   }
-  try {
-    map.setSky({ 'sky-color': '#0a1424', 'horizon-color': '#173352', 'fog-color': '#05070d',
-      'sky-horizon-blend': .7, 'horizon-fog-blend': .85, 'fog-ground-blend': .35, 'atmosphere-blend': 0 });
-  } catch {}
+  if (!map.getSource('walk')) {
+    map.addSource('walk', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'walk-glow', type: 'line', source: 'walk', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#7fe3ff', 'line-width': 12, 'line-blur': 8, 'line-opacity': .35 } }, firstSymbol);
+    map.addLayer({ id: 'walk-dots', type: 'line', source: 'walk', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-dasharray': [0.1, 1.8] } }, firstSymbol);
+  }
+  setBus3D(S.set.bus3d);
+  applySun(map, S.weather);
+  updateWalkLine();
+}
+
+// ---------- 3D buses ----------
+function setBus3D(on) {
+  if (!map) return;
+  const has = !!map.getLayer('k-bus3d');
+  if (on && !has) {
+    try { map.addLayer(createBusLayer(maplibregl, TURKU, busesFor3D)); } catch (e) { console.error(e); on = false; }
+  } else if (!on && has) map.removeLayer('k-bus3d');
+  document.body.classList.toggle('b3d', !!on);
+}
+function markerLook(v) {
+  const sel = S.focus?.type === 'vehicle' && S.focus.id === v.id;
+  const fl = S.lineFilter, focusLine = S.focus?.type === 'vehicle' ? S.vehicles.get(S.focus.id)?.line : null;
+  const dim = !sel && ((fl && lineKey(v.line) !== lineKey(fl)) || (focusLine && lineKey(v.line) !== lineKey(focusLine)));
+  return { sel, dim: !!dim };
+}
+function busesFor3D() {
+  const out = [];
+  for (const [id, m] of S.markers) {
+    const v = S.vehicles.get(id); if (!v) continue;
+    const { sel, dim } = markerLook(v);
+    out.push({ id, pos: m.cur, heading: headingOf(v), color: lineColor(v.line), selected: sel, dim });
+  }
+  return out;
 }
 
 function setRoute(coords, color) {
@@ -303,11 +380,10 @@ function styleMarker(id, el) {
   el.classList.toggle('nohead', h == null);
   if (h != null) el.style.setProperty('--h', h.toFixed(1));
   el.classList.toggle('isLate', v.delay >= 180);
-  const sel = S.focus?.type === 'vehicle' && S.focus.id === id;
+  const { sel, dim } = markerLook(v);
   el.classList.toggle('sel', sel);
-  const fl = S.lineFilter, focusLine = S.focus?.type === 'vehicle' ? S.vehicles.get(S.focus.id)?.line : null;
-  const dim = (fl && lineKey(v.line) !== lineKey(fl) && !sel) || (focusLine && !sel && lineKey(v.line) !== lineKey(focusLine));
-  el.classList.toggle('dim', !!dim);
+  el.classList.toggle('mine', S.onboard === id);
+  el.classList.toggle('dim', dim);
   el.classList.toggle('ghosted', !dim && !v.monitored);
 }
 
@@ -339,6 +415,7 @@ function animate(t) {
     m.mk.setLngLat(m.cur);
     if (k >= 1) S.anim.delete(id);
   }
+  if (S.set.bus3d) map?.triggerRepaint();
   if (S.anim.size) requestAnimationFrame(animate); else animating = false;
 }
 
@@ -383,6 +460,14 @@ function startGPS() {
     if (p.coords.accuracy > 200) return;
     const first = !S.me;
     S.me = [p.coords.longitude, p.coords.latitude];
+    const tNow = Date.now();
+    S.meHist.push({ p: S.me, t: tNow }); while (S.meHist.length > 8) S.meHist.shift();
+    const old = S.meHist.find(x => tNow - x.t < 20000 && dist(x.p, S.me) > 15);
+    if (old) S.meHeading = bearing(old.p, S.me);
+    const prev = S.meHist[S.meHist.length - 2];
+    S.meSpeed = p.coords.speed != null && p.coords.speed >= 0 ? p.coords.speed
+      : prev && tNow > prev.t ? dist(prev.p, S.me) / ((tNow - prev.t) / 1000) : 0;
+    updateWalkLine();
     if (!S.meMarker && map) {
       const el = document.createElement('div'); el.className = 'me';
       S.meMarker = new maplibregl.Marker({ element: el }).setLngLat(S.me).addTo(map);
@@ -479,8 +564,10 @@ function render() {
   else if (S.view === 'add1') renderAddStop();
   else if (S.view === 'add2') renderAddLine();
   else if (S.view === 'add3') renderAddConfig();
+  else if (S.view === 'settings') renderSettings();
   else renderHome();
   body.scrollTop = 0;
+  updateWalkLine();
 }
 function renderDynamic() {
   if (S.view === 'home') { const d = $('#homeDyn'); if (d && !S.query) d.innerHTML = homeDyn(); $('#status') && ($('#status').innerHTML = statusHTML()); }
@@ -493,12 +580,14 @@ function statusHTML() {
   if (!S.lastUpdate) return '<i class="dot"></i>Yhdistetään…';
   if (!S.online) return '<i class="dot off"></i>Ei yhteyttä · yritetään uudelleen';
   const n = [...S.vehicles.values()].filter(v => v.monitored).length;
-  return `<i class="dot"></i>Live · ${n} bussia liikkeellä · ${Math.max(0, Math.round((Date.now() - S.lastUpdate) / 1000))} s sitten`;
+  const wx = S.weather ? ` · ${weatherLabel(S.weather)}` : '';
+  return `<i class="dot"></i>Live · ${n} bussia${wx}`;
 }
 
 function renderHome() {
   body.innerHTML = `
     <div class="hdr"><div class="t"><div class="brand">Kulku</div><div class="status" id="status">${statusHTML()}</div></div>
+      <button class="cbtn" data-act="settings" aria-label="Asetukset"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
       <button class="cbtn" data-act="add" aria-label="Lisää oma bussi">+</button></div>
     <label class="search">${ICON.search}<input id="q" type="search" placeholder="Hae linjaa tai pysäkkiä" autocomplete="off" value="${esc(S.query)}"></label>
     <div id="homeDyn">${S.query ? searchHTML(S.query) : homeDyn()}</div>`;
@@ -515,11 +604,17 @@ function homeDyn() {
   const live = liveLines();
   if (live.length) h += `<div class="sec">Linjat liikkeellä</div><div class="chips" style="margin-top:0;padding-bottom:4px">${live.map(([l, n]) =>
     `<button class="chip" data-act="line" data-line="${esc(l)}">${badge(l, 's')}<span class="muted">${n}</span></button>`).join('')}</div>`;
-  h += '<div class="sec">Omat bussit</div>';
+  if (S.onboard) h = onboardCard() + h;
   if (!S.favs.length) {
+    h += '<div class="sec">Omat bussit</div>';
     h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
       <div class="small muted">Valitse pysäkki ja linja. Kulku kertoo, milloin lähteä ja ehditkö kävellen.</div></div></div>`;
-  } else h += S.favs.map(favCard).join('');
+  } else {
+    const ranked = rankedFavs(), hero = heroFav(), hi = S.favs.indexOf(hero);
+    h += `<div class="sec">${periodName()} · nyt</div>` + favCard(hero, hi);
+    const rest = ranked.filter(x => x.i !== hi);
+    if (rest.length) h += '<div class="sec">Muut omat bussit</div>' + rest.map(x => favMini(x.f, x.i)).join('');
+  }
   if (S.me) {
     h += '<div class="sec">Lähellä sinua</div>';
     const near = nearestStops(4);
@@ -631,7 +726,11 @@ function vehicleDyn() {
     <div class="stat"><div class="k">Aikataulu</div><div class="v" style="color:${delayColor(v.delay)}">${Math.abs(v.delay) < 60 ? 'Ajoissa' : fmtDelayShort(v.delay)}</div></div>
     <div class="stat"><div class="k">Nopeus</div><div class="v">${v.atStop ? 'Pysäkillä' : sp != null ? Math.round(sp) + ' km/h' : '–'}</div></div>
     <div class="stat"><div class="k">Tila</div><div class="v">${state}</div></div></div>
-    <button class="follow ${S.follow ? 'on' : ''}" data-act="follow"><span class="grow">${S.follow ? 'Kamera seuraa bussia' : 'Seuraa bussia kameralla'}</span><span>${S.follow ? '◉' : '○'}</span></button>`;
+    <button class="follow ${S.follow ? 'on' : ''}" data-act="follow"><span class="grow">${S.follow ? 'Kamera seuraa bussia' : 'Seuraa bussia kameralla'}</span><span>${S.follow ? '◉' : '○'}</span></button>
+    <div class="btn2"><button class="follow ${S.onboard === v.id ? 'on' : ''}" data-act="${S.onboard === v.id ? 'offboard' : 'onboard'}" data-id="${esc(v.id)}">
+      <span class="grow">${S.onboard === v.id ? 'Olet tässä bussissa' : 'Olen tässä bussissa'}</span><span>${S.onboard === v.id ? '◉' : '○'}</span></button>
+      <button class="follow" data-act="share" data-id="${esc(v.id)}"><span class="grow">Jaa matka</span><span>↗</span></button></div>`;
+  if (S.onboard === v.id) h += `<div class="small muted" style="margin:10px 2px 0">Napauta alta pysäkkiä, jolla jäät pois. Kulku kertoo perilläoloajan ja muistuttaa ennen pysäkkiä.</div>`;
   // Favourite stop on this route: when to leave.
   for (const call of v.onward) {
     const f = S.favs.find(x => x.stop === call.code && lineKey(x.line) === lineKey(v.line));
@@ -651,8 +750,9 @@ function vehicleDyn() {
     <div class="num small">${v.nextT ? fmtClock(v.nextT) : ''}</div></div>`;
   h += v.onward.slice(0, 16).map(o => {
     const d = (o.exp || 0) - (o.aimed || o.exp || 0), fav = favStops.has(o.code);
-    return `<div class="st ${fav ? 'favst' : ''}" data-act="stop" data-code="${esc(o.code)}"><div class="rail"><b></b></div>
-      <div class="n">${fav ? '★ ' : ''}${esc(o.name)}</div>${Math.abs(d) >= 60 ? `<span class="tiny b" style="color:${delayColor(d)}">${fmtDelayShort(d)}</span>` : ''}
+    const dest = S.onboard === v.id && S.onboardDest === o.code;
+    return `<div class="st ${fav ? 'favst' : ''} ${dest ? 'destst' : ''}" data-act="${S.onboard === v.id ? 'dest' : 'stop'}" data-code="${esc(o.code)}"><div class="rail"><b></b></div>
+      <div class="n">${dest ? '⚑ ' : fav ? '★ ' : ''}${esc(o.name)}${dest ? ' <span class="tiny" style="color:var(--hot)">jäät tässä</span>' : ''}</div>${Math.abs(d) >= 60 ? `<span class="tiny b" style="color:${delayColor(d)}">${fmtDelayShort(d)}</span>` : ''}
       <div class="tm">${fmtClock(o.exp)}</div></div>`;
   }).join('') + '</div>';
   return h;
@@ -762,14 +862,182 @@ function renderAddConfig() {
     <label class="field"><span>Nimi (valinnainen)</span><input id="flabel" placeholder="esim. Töihin" maxlength="24"></label>
     <div class="field"><span>Varmuusmarginaali: aika pysäkillä ennen bussia</span>
       <div class="stepper"><button data-act="buf" data-d="-1">−</button><b id="bufv">${S.addBuffer} min</b><button data-act="buf" data-d="1">+</button></div></div>
+    <div class="field"><span>Milloin tämä on pääbussisi</span><div class="seg" id="whenSeg">${whenSeg(S.addWhen, 'addwhen')}</div></div>
     <button class="primary" data-act="savefav">★ Tallenna omaksi bussiksi</button>`;
 }
+const WHEN = [['auto', 'Aina'], ['morning', 'Aamuisin'], ['evening', 'Iltaisin']];
+const whenSeg = (cur, act, i = '') => WHEN.map(([k, t]) => `<button class="${cur === k ? 'on' : ''}" data-act="${act}" data-w="${k}" data-i="${i}">${t}</button>`).join('');
+
+// ---------- morning / evening: which favourite matters right now ----------
+function periodName() { const h = new Date().getHours(); return h < 5 ? 'Yö' : h < 11 ? 'Aamu' : h < 17 ? 'Päivä' : h < 22 ? 'Ilta' : 'Yö'; }
+function favPriority(f) {
+  const h = new Date().getHours(), w = f.when || 'auto';
+  if (w === 'morning') return h >= 4 && h < 12 ? 2 : 0;
+  if (w === 'evening') return h >= 12 || h < 4 ? 2 : 0;
+  return 1;
+}
+function rankedFavs() {
+  return S.favs.map((f, i) => {
+    const st = S.stops.get(f.stop);
+    return { f, i, pr: favPriority(f), d: S.me && st ? dist(S.me, st.pos) : 1e9 };
+  }).sort((a, b) => (b.pr - a.pr) || (a.d - b.d) || (a.i - b.i));
+}
+function heroFav() {
+  if (S.forceHero != null && S.favs[S.forceHero]) return S.favs[S.forceHero];
+  return rankedFavs()[0]?.f || null;
+}
+function favPlans(f) {
+  const dep = S.dep.get(f.stop)?.list, w = walkTo(S.stops.get(f.stop)), t = now();
+  const plans = (dep || []).filter(v => lineKey(v.line) === lineKey(f.line) && (!f.head || v.dest === f.head) && v.exp - t > -60).slice(0, 4).map(v => plan(v, w, f.buffer ?? 1));
+  return { dep, w, plans, p: plans.find(x => x.pace !== 'missed' && x.until > -30) };
+}
+function favMini(f, idx) {
+  const { dep, p } = favPlans(f);
+  const pc = p?.pace ? PACE[p.pace].c : 'var(--muted)';
+  const right = !p ? `<span class="tiny muted">${dep ? 'Ei lähtöjä' : '…'}</span>`
+    : `<div style="text-align:right"><div class="b num" style="color:${pc}">${p.pace === 'relaxed' ? 'Lähde ' + mins(p.untilLeave) + ' min' : p.pace ? PACE[p.pace].t : mins(p.until) + ' min'}</div>
+       <div class="tiny muted">Bussi ${fmtClock(p.visit.exp)}${Math.abs(p.visit.delay) >= 60 ? ' · ' + fmtDelayShort(p.visit.delay) : ''}</div></div>`;
+  return `<div class="card tap row mini" style="--tint:${pc}" data-act="hero" data-i="${idx}">${badge(f.line)}
+    <div class="grow">${f.label ? `<div class="label" style="font-size:10px">${esc(f.label)}</div>` : ''}<div class="b small">${esc(f.name)}</div>${f.head ? `<div class="tiny muted">→ ${esc(f.head)}</div>` : ''}</div>${right}</div>`;
+}
+
+// ---------- "I'm on the bus" ----------
+function startOnboard(id, manual) {
+  const v = S.vehicles.get(id); if (!v) return;
+  S.onboard = id; S.obManual = manual; S.onboardDest = null; S.obFar = 0; S.obWarned = null;
+  toast(`Olet bussissa ${v.line} → ${v.dest}`);
+  for (const [vid, m] of S.markers) styleMarker(vid, m.el);
+  if (S.view === 'home') render(); else renderDynamic();
+}
+function endOnboard(msg) {
+  S.onboard = null; S.onboardDest = null; S.obScore.clear();
+  if (msg) toast(msg);
+  for (const [vid, m] of S.markers) styleMarker(vid, m.el);
+  if (S.view === 'home') render(); else renderDynamic();
+}
+function detectOnboard() {
+  if (!S.me) return;
+  if (S.onboard) {
+    const v = S.vehicles.get(S.onboard);
+    if (!v) { endOnboard('Matka päättyi'); return; }
+    S.obFar = dist(S.me, v.pos) > 300 ? S.obFar + 1 : 0;
+    if (S.obFar >= 3) { endOnboard(S.obManual ? 'Et näytä olevan enää bussissa' : null); return; }
+    if (S.onboardDest) {
+      const left = v.onward.findIndex(o => o.code === S.onboardDest);
+      if (left < 0 && v.nextCode !== S.onboardDest) { endOnboard('Olet perillä'); return; }
+      if (v.nextCode === S.onboardDest && S.obWarned !== S.onboardDest) {
+        S.obWarned = S.onboardDest;
+        toast('Jää pois seuraavalla pysäkillä');
+        try { const u = new SpeechSynthesisUtterance('Jää pois seuraavalla pysäkillä'); u.lang = 'fi-FI'; speechSynthesis.speak(u); } catch {}
+        try { navigator.vibrate?.([200, 100, 200]); } catch {}
+      }
+    }
+    return;
+  }
+  if (S.meSpeed < 2.5) { S.obScore.clear(); return; }
+  for (const v of S.vehicles.values()) {
+    const d = dist(S.me, v.pos), h = headingOf(v);
+    const same = S.meHeading == null || h == null || Math.abs(((S.meHeading - h + 540) % 360) - 180) < 50;
+    if (d < 160 && same) {
+      const n = (S.obScore.get(v.id) || 0) + 1; S.obScore.set(v.id, n);
+      if (n >= 3) { startOnboard(v.id, false); return; }
+    } else S.obScore.delete(v.id);
+  }
+}
+function onboardCard() {
+  const v = S.vehicles.get(S.onboard); if (!v) return '';
+  const c = lineColor(v.line);
+  let body2;
+  if (S.onboardDest) {
+    const i = v.onward.findIndex(o => o.code === S.onboardDest), call = v.onward[i];
+    const nextIsDest = v.nextCode === S.onboardDest;
+    if (nextIsDest) body2 = `<div class="verdict pulse" style="--pc:var(--hot)">${ICON.stand}Jää pois seuraavalla</div><div class="small muted">${esc(v.nextName || '')}</div>`;
+    else if (call) body2 = `<div class="small muted">Perillä ${esc(call.name)}</div><div class="verdict" style="--pc:var(--good)">klo ${fmtClock(call.exp)} · ${fmtDur(call.exp - now())}</div>
+      <div class="tiny muted">${i + 1} pysäkkiä · seuraavaksi ${esc(v.nextName || '')}</div>`;
+    else body2 = `<div class="small muted">Seuraavaksi ${esc(v.nextName || '')}</div>`;
+  } else body2 = `<div class="small muted">Seuraavaksi ${esc(v.nextName || '')}${v.nextT ? ' · klo ' + fmtClock(v.nextT) : ''}</div>
+      <div class="ghost" style="margin-top:4px">Valitse pysäkki, jolla jäät pois ›</div>`;
+  return `<div class="card tap onb" style="--tint:${c}" data-act="veh" data-id="${esc(v.id)}">
+    <div class="row">${badge(v.line)}<div class="grow"><div class="label" style="color:${c}">Olet bussissa</div><div class="b">→ ${esc(v.dest)}</div></div>
+    <span class="pill" style="--pc:${delayColor(v.delay)}"><i></i>${Math.abs(v.delay) < 60 ? 'Ajoissa' : fmtDelayShort(v.delay)}</span></div>
+    <div style="margin-top:10px">${body2}</div>
+    <div class="btn2" style="margin-top:10px"><button class="follow" data-act="share" data-id="${esc(v.id)}"><span class="grow">Jaa matka</span><span>↗</span></button>
+      <button class="follow" data-act="offboard"><span class="grow">En ole bussissa</span><span>×</span></button></div></div>`;
+}
+
+// ---------- share a trip / deep links ----------
+async function shareTrip(id) {
+  const v = S.vehicles.get(id); if (!v) return;
+  const url = location.origin + location.pathname + '#bus-' + encodeURIComponent(id);
+  let text = S.onboard === id ? `Olen bussissa ${v.line} → ${v.dest}` : `Bussi ${v.line} → ${v.dest}`;
+  if (S.onboard === id && S.onboardDest) {
+    const c = v.onward.find(o => o.code === S.onboardDest);
+    if (c) text += `, perillä ${c.name} noin klo ${fmtClock(c.exp)}`;
+  }
+  text += '. Seuraa livenä:';
+  try { if (navigator.share) { await navigator.share({ title: 'Kulku', text, url }); return; } }
+  catch (e) { if (e?.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text + ' ' + url); toast('Linkki kopioitu'); } catch { toast(url); }
+}
+function handleHash() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (!h) return;
+  const i = h.indexOf('-'), kind = i < 0 ? h : h.slice(0, i), val = i < 0 ? '' : h.slice(i + 1);
+  if (kind === 'bus') {
+    if (S.vehicles.has(val)) selectVehicle(val);
+    else if (S.lastUpdate) toast('Bussi ei ole enää liikkeellä');
+  } else if (kind === 'line' && val) openLine(val.toUpperCase());
+  else if (kind === 'stop' && S.stops.has(val)) selectStop(val);
+  else if (kind === 'fav') {
+    const n = +val; if (S.favs[n]) { S.forceHero = n; S.focus = null; S.view = 'home'; render(); }
+  }
+}
+
+// ---------- settings ----------
+function renderSettings() {
+  const base = location.origin + location.pathname;
+  body.innerHTML = `<div class="hdr"><button class="ghost" data-act="home">‹ Valmis</button><div class="t b" style="text-align:center">Asetukset</div><span style="width:60px"></span></div>
+    <div class="sec">Omat bussit</div>
+    ${S.favs.length ? S.favs.map((f, i) => `<div class="card" style="padding:12px 14px"><div class="row">${badge(f.line, 's')}<div class="grow b small">${esc(f.label || f.name)}${f.head ? ` <span class="muted">→ ${esc(f.head)}</span>` : ''}</div>
+      <button class="ghost" data-act="copylink" data-url="${esc(base + '#fav-' + i)}">Kopioi linkki</button></div>
+      <div class="seg" style="margin-top:10px">${whenSeg(f.when || 'auto', 'setwhen', i)}</div></div>`).join('')
+      : '<div class="small muted">Ei omia busseja vielä.</div>'}
+    <div class="sec">Kartta</div>
+    <button class="follow ${S.set.bus3d ? 'on' : ''}" data-act="toggle" data-k="bus3d"><span class="grow">3D-bussit kartalla</span><span>${S.set.bus3d ? '◉' : '○'}</span></button>
+    <button class="follow ${S.set.fx ? 'on' : ''}" data-act="toggle" data-k="fx"><span class="grow">Sade ja lumi kartalla</span><span>${S.set.fx ? '◉' : '○'}</span></button>
+    <div class="sec">Pikakuvakkeet ja widget</div>
+    <div class="card small" style="line-height:1.5">
+      <div class="b" style="margin-bottom:6px">Oma bussi yhdellä napautuksella Koti-valikosta</div>
+      1. Kopioi yltä oman bussin linkki.<br>
+      2. Avaa <b>Pikakomennot</b>-appi → <b>+</b> → <b>Lisää toiminto</b> → <b>Avaa URL-osoitteet</b> ja liitä linkki.<br>
+      3. Nimeä esim. "Töihin" ja valitse <b>Jaa → Lisää Koti-valikkoon</b>.<br>
+      4. <b>Widget:</b> pidä Koti-valikkoa pohjassa → <b>Muokkaa → Lisää widget → Pikakomennot</b>. Pikakuvakkeesi näkyvät widgetissä painikkeina.
+      <div class="tiny muted" style="margin-top:8px">iPhone ei salli verkkosovelluksille omia widgettejä, joten Pikakomennot-widget on lähin vaihtoehto. Linkit avautuvat Safarissa.</div>
+    </div>
+    <div class="sec">Tiedot</div>
+    <div class="tiny muted" style="line-height:1.6">Bussit: Fölin avoin data. Kartta: OpenFreeMap / © OpenStreetMap. Kävelyreitit: OSRM (routing.openstreetmap.de). Sää: Open-Meteo.</div>`;
+}
+
 
 // ---------- events ----------
 body.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act;
-  if (a === 'add') { S.addOnlyLine = null; S.view = 'add1'; S.addStop = null; S.addBuffer = 1; setSnap(2); render(); }
+  if (a === 'settings') { S.view = 'settings'; setSnap(2); render(); }
+  else if (a === 'hero') { S.forceHero = +el.dataset.i; clearTimeout(S.heroT); S.heroT = setTimeout(() => { S.forceHero = null; renderDynamic(); }, 15 * 60000); renderDynamic(); updateWalkLine(); body.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else if (a === 'onboard') startOnboard(el.dataset.id, true);
+  else if (a === 'offboard') { e.stopPropagation(); endOnboard(); }
+  else if (a === 'share') { e.stopPropagation(); shareTrip(el.dataset.id); }
+  else if (a === 'dest') { S.onboardDest = S.onboardDest === el.dataset.code ? null : el.dataset.code; S.obWarned = null; renderDynamic(); if (S.onboardDest) toast('Muistutan ennen pysäkkiä'); }
+  else if (a === 'addwhen') { S.addWhen = el.dataset.w; $('#whenSeg').innerHTML = whenSeg(S.addWhen, 'addwhen'); }
+  else if (a === 'setwhen') { const f = S.favs[+el.dataset.i]; if (f) { f.when = el.dataset.w; saveFavs(); render(); } }
+  else if (a === 'copylink') { navigator.clipboard?.writeText(el.dataset.url).then(() => toast('Linkki kopioitu'), () => toast(el.dataset.url)); }
+  else if (a === 'toggle') {
+    const k = el.dataset.k; S.set[k] = !S.set[k]; saveSet();
+    if (k === 'bus3d') setBus3D(S.set.bus3d);
+    render();
+  }
+  else if (a === 'add') { S.addOnlyLine = null; S.addWhen = 'auto'; S.view = 'add1'; S.addStop = null; S.addBuffer = 1; setSnap(2); render(); }
   else if (a === 'home') { S.view = 'home'; render(); }
   else if (a === 'close') closeFocus();
   else if (a === 'stop') selectStop(el.dataset.code);
@@ -807,7 +1075,7 @@ body.addEventListener('click', e => {
   else if (a === 'buf') { S.addBuffer = clamp(S.addBuffer + +el.dataset.d, 0, 10); $('#bufv').textContent = S.addBuffer + ' min'; }
   else if (a === 'savefav') {
     const st = S.stops.get(S.addStop), { line, dest } = S.addLine;
-    if (!findFav(line, st.code, dest)) S.favs.push({ line, stop: st.code, name: st.name, head: dest || '', buffer: S.addBuffer, label: $('#flabel').value.trim() });
+    if (!findFav(line, st.code, dest)) S.favs.push({ line, stop: st.code, name: st.name, head: dest || '', buffer: S.addBuffer, label: $('#flabel').value.trim(), when: S.addWhen || 'auto' });
     saveFavs(); S.view = 'home'; setSnap(1); render(); renderBeacons(); pollDepartures(true); toast('Tallennettu ★');
   }
 });
@@ -850,7 +1118,22 @@ async function main() {
   await initMap();
   startGPS();
   await refreshVehicles();
+  handleHash();
+  addEventListener('hashchange', handleHash);
   setInterval(() => { if (!document.hidden) refreshVehicles(); }, 4000);
+  startPrecipitation($('#fx'), () => S.set.fx ? S.weather : null, () => map?.getBearing() || 0);
+  const wx = new URLSearchParams(location.search).get('wx');
+  const loadWeather = async () => {
+    try {
+      S.weather = await fetchWeather();
+      if (wx) Object.assign(S.weather, { kind: wx, intensity: .7, walkFactor: wx === 'snow' ? 1.2 : 1.04, note: '' });
+      if (map?.isStyleLoaded()) applySun(map, S.weather);
+      renderDynamic();
+    } catch {}
+  };
+  loadWeather();
+  setInterval(loadWeather, 10 * 60000);
+  setInterval(() => { if (map?.isStyleLoaded()) applySun(map, S.weather); }, 5 * 60000);
   pollDepartures(true);
   setInterval(() => { if (!document.hidden) pollDepartures(); }, 12000);
   setInterval(() => { if (!document.hidden && S.view !== 'add1' && S.view !== 'add2' && S.view !== 'add3') renderDynamic(); }, 1000);
