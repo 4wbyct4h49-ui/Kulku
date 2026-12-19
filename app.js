@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=13';
-import { createBusLayer } from './bus3dmap.js?v=13';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=13';
-import { addBuildings } from './buildings.js?v=13';
+import { mountBus3D } from './bus3d.js?v=14';
+import { createBusLayer } from './bus3dmap.js?v=14';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=14';
+import { addBuildings } from './buildings.js?v=14';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -622,6 +622,7 @@ function homeDyn() {
   if (live.length) h += `<div class="sec">Linjat liikkeellä</div><div class="chips" style="margin-top:0;padding-bottom:4px">${live.map(([l, n]) =>
     `<button class="chip" data-act="line" data-line="${esc(l)}">${badge(l, 's')}<span class="muted">${n}</span></button>`).join('')}</div>`;
   if (S.onboard) h = onboardCard() + h;
+  else h = lastBusCard() + h;
   if (!S.favs.length) {
     h += '<div class="sec">Omat bussit</div>';
     h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
@@ -663,6 +664,7 @@ function favCard(f, idx) {
       <div class="stopn">${esc(f.name)}</div>${f.head ? `<div class="small muted">→ ${esc(f.head)}</div>` : ''}</div>
       ${S.confirmDel === idx ? `<button class="cbtn" data-act="delfav" data-i="${idx}" style="width:70px;border-radius:18px;font-size:12px;font-weight:700;color:var(--bad)">Poista?</button>`
         : `<button class="cbtn" data-act="delfav" data-i="${idx}" aria-label="Poista suosikki">${ICON.close}</button>`}</div>`;
+  h += alertsHTML(alertsFor(f.line, [{ code: f.stop, name: f.name }]));
   if (!p) {
     h += `<div class="small muted" style="margin-top:12px">${dep ? 'Ei lähtöjä seuraavan tunnin aikana.' : 'Haetaan lähtöjä…'}</div></div>`;
     return h;
@@ -915,7 +917,7 @@ function favMini(f, idx) {
     : `<div style="text-align:right"><div class="b num" style="color:${pc}">${p.pace === 'relaxed' ? 'Lähde ' + mins(p.untilLeave) + ' min' : p.pace ? PACE[p.pace].t : mins(p.until) + ' min'}</div>
        <div class="tiny muted">Bussi ${fmtClock(p.visit.exp)}${Math.abs(p.visit.delay) >= 60 ? ' · ' + fmtDelayShort(p.visit.delay) : ''}</div></div>`;
   return `<div class="card tap row mini" style="--tint:${pc}" data-act="hero" data-i="${idx}">${badge(f.line)}
-    <div class="grow">${f.label ? `<div class="label" style="font-size:10px">${esc(f.label)}</div>` : ''}<div class="b small">${esc(f.name)}</div>${f.head ? `<div class="tiny muted">→ ${esc(f.head)}</div>` : ''}</div>${right}</div>`;
+    <div class="grow">${f.label ? `<div class="label" style="font-size:10px">${esc(f.label)}</div>` : ''}<div class="b small">${esc(f.name)}</div>${f.head ? `<div class="tiny muted">→ ${esc(f.head)}</div>` : ''}${alertsFor(f.line, [{ code: f.stop, name: f.name }]).length ? '<div class="tiny" style="color:var(--warn)">⚠ Poikkeus reitillä</div>' : ''}</div>${right}</div>`;
 }
 
 // ---------- "I'm on the bus" ----------
@@ -1045,12 +1047,12 @@ function renderSettings() {
 
 // ---------- trip planner: "where are you going?" (Digitransit, Waltti region = Föli) ----------
 const DT = 'https://api.digitransit.fi';
-S.trip = { q: '', sugg: [], dest: null, plans: null, busy: false, sel: null, err: null, at: 0 };
+S.trip = { q: '', sugg: [], dest: null, plans: null, busy: false, sel: null, err: null, at: 0, mode: 'now', t: null, wx: null };
 S.places = store.get('kulku.places', []);
 S.dtKey = store.get('kulku.dtkey', '');
 const savePlaces = () => store.set('kulku.places', S.places);
-const PLAN_Q = `query($o: PlanLabeledLocationInput!, $d: PlanLabeledLocationInput!, $t: OffsetDateTime!) {
-  planConnection(origin: $o, destination: $d, dateTime: { earliestDeparture: $t }, first: 5) {
+const PLAN_Q = `query($o: PlanLabeledLocationInput!, $d: PlanLabeledLocationInput!, $dt: PlanDateTimeInput!) {
+  planConnection(origin: $o, destination: $d, dateTime: $dt, first: 5) {
     edges { node { start end duration walkDistance
       legs { mode duration distance headsign realtimeState
         start { scheduledTime estimated { time delay } }
@@ -1114,7 +1116,7 @@ async function planTrip(dest) {
     const d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: PLAN_Q, variables: {
       o: { location: { coordinate: { latitude: o[1], longitude: o[0] } }, label: S.me ? 'Sijaintisi' : 'Turun keskusta' },
       d: { location: { coordinate: { latitude: dest.pos[1], longitude: dest.pos[0] } }, label: dest.name },
-      t: new Date(now() * 1000).toISOString() } });
+      dt: tripDateTime() } });
     if (d.errors?.length) throw new Error(d.errors[0].message);
     S.trip.plans = (d.data?.planConnection?.edges || []).map(e => e.node).map(n => ({
       start: Date.parse(n.start) / 1000, end: Date.parse(n.end) / 1000, dur: n.duration, walk: n.walkDistance,
@@ -1122,8 +1124,10 @@ async function planTrip(dest) {
         start: legT(l.start), end: legT(l.end), delay: l.start?.estimated?.delay || 0, from: l.from, to: l.to,
         line: l.route?.shortName || '', color: l.route?.color ? '#' + l.route.color : null, trip: l.trip?.gtfsId || null, geom: l.legGeometry?.points ? decodePoly(l.legGeometry.points) : [] }))
     }));
+    S.trip.plans.sort((a, b) => a.start - b.start);
     S.trip.at = Date.now();
   } catch (e) { S.trip.err = e.message; }
+  loadTripWeather();
   S.trip.busy = false;
   if (S.view === 'trip') render();
 }
@@ -1136,7 +1140,7 @@ function legChain(p) {
 function tripCard(p, i) {
   const r = rides(p), t = now(), first = r[0];
   const lv = p.start - t, tr = Math.max(0, r.length - 1);
-  const leave = lv > 60 ? `Lähde ${fmtDur(lv)} päästä` : lv > -60 ? 'Lähde nyt' : 'Lähti jo';
+  const leave = lv > 3 * 3600 ? `Lähde ${fmtWhen(p.start)}` : lv > 60 ? `Lähde ${fmtDur(lv)} päästä` : lv > -60 ? 'Lähde nyt' : 'Lähti jo';
   const pc = lv > 60 ? 'var(--good)' : lv > -60 ? 'var(--accent)' : 'var(--muted)';
   return `<div class="card tap trip ${S.trip.sel === i ? 'on' : ''}" data-act="tsel" data-i="${i}" style="--tint:${pc}">
     <div class="row"><div class="grow"><div class="b" style="font-size:19px">${fmtClock(p.start)} – ${fmtClock(p.end)}</div>
@@ -1160,6 +1164,7 @@ function tripSteps(p) {
         <div class="b small">${esc(fromName)} → ${esc(l.head || l.to.name)}</div>
         <div class="tiny muted">Lähtee <b style="color:#fff">${fmtClock(l.start)}</b>${l.live ? ' ' + ICON.live : ''}${Math.abs(l.delay) >= 60 ? ` <b style="color:${delayColor(l.delay)}">${fmtDelayShort(l.delay)}</b>` : ''}${l.from.stop?.code ? ' · pysäkki ' + esc(l.from.stop.code) : ''}</div>
         <div class="tiny" style="margin-top:4px">Jää pois: <b>${esc(l.to.name)}</b> klo ${fmtClock(l.end)} · ${fmtDur(l.dur)}</div>
+        ${alertsHTML(alertsFor(l.line, [l.from, l.to], l.start))}
         ${nextLeg ? `<div class="tiny" style="color:var(--warn);margin-top:4px">Vaihto linjaan ${esc(nextLeg.line)} · ${fmtDur(nextLeg.start - l.end)} aikaa</div>` : ''}</div></div>`;
     }
   });
@@ -1184,7 +1189,17 @@ function renderTrip() {
   const T = S.trip;
   body.innerHTML = `<div class="hdr"><button class="ghost" data-act="home">‹ Takaisin</button><div class="t b" style="text-align:center">Minne?</div><span style="width:60px"></span></div>
     <label class="search">${ICON.search}<input id="tq" type="search" placeholder="Osoite, paikka tai pysäkki" autocomplete="off" value="${esc(T.dest && !T.q ? T.dest.name : T.q)}"></label>
+    <div class="seg" id="tmode">${[['now', 'Lähde nyt'], ['dep', 'Lähtö klo'], ['arr', 'Perillä klo']].map(([m, n]) => `<button data-m="${m}" class="${T.mode === m ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <label class="field when" id="twrap" ${T.mode === 'now' ? 'hidden' : ''}><input id="twt" type="datetime-local" value="${localInput(T.t || defaultTripTime())}"></label>
     <div id="tDyn">${tripDyn()}</div>`;
+  $('#tmode').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    T.mode = b.dataset.m; if (T.mode !== 'now' && !T.t) T.t = defaultTripTime();
+    $('#tmode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    $('#twrap').hidden = T.mode === 'now';
+    if (T.dest) planTrip(T.dest);
+  });
+  $('#twt').addEventListener('change', e => { const v = Date.parse(e.target.value); if (isFinite(v)) { T.t = v / 1000; if (T.mode !== 'now' && T.dest) planTrip(T.dest); } });
   const inp = $('#tq');
   inp.addEventListener('input', e => { T.q = e.target.value.trim(); T.dest = null; T.plans = null; T.sel = null; drawTrip(); clearTimeout(geocode.h);
     if (!T.q) { T.sugg = []; renderDynamic(true); } else geocode.h = setTimeout(() => geocode(T.q), 180); });
@@ -1206,6 +1221,7 @@ function tripDyn() {
       <div class="grow"><div class="b small">${esc(s.name)}</div><div class="tiny muted">${esc(s.sub || '')}</div></div><span class="chev">›</span></div>`).join('')
       : `<div class="small muted" style="margin-top:14px">${T.err === 'badkey' ? 'Avain ei kelpaa. Tarkista se asetuksista.' : 'Haetaan…'}</div>`;
     if (!T.q && !S.places.length) h += '<div class="small muted" style="margin-top:14px">Kirjoita osoite, paikka tai pysäkki. Sovellus etsii bussit, vaihdot ja perilläoloajan.</div>';
+    if (!T.q && !homePlace()) h += '<div class="tiny muted" style="margin-top:12px">Vinkki: hae kotiosoitteesi ja tallenna se nimellä <b>Koti</b>. Silloin näet illalla, milloin viimeinen bussi kotiin lähtee.</div>';
     return h;
   }
   const saved = S.places.some(p => p.name === T.dest.name && Math.abs(p.pos[0] - T.dest.pos[0]) < 1e-4);
@@ -1214,8 +1230,125 @@ function tripDyn() {
   if (T.busy) return h + '<div class="small muted" style="margin-top:14px">Etsitään reittejä…</div>';
   if (T.err) return h + `<div class="card small" style="--tint:var(--bad);margin-top:12px">${T.err === 'badkey' ? 'Digitransit-avain ei kelpaa. Tarkista se asetuksista.' : 'Reittiä ei saatu haettua. Yritä uudelleen.'}</div>`;
   if (!T.plans?.length) return h + '<div class="small muted" style="margin-top:14px">Reittejä ei löytynyt.</div>';
-  h += '<div class="sec">Reittivaihtoehdot</div>' + T.plans.map((p, i) => tripCard(p, i) + (T.sel === i ? tripSteps(p) : '')).join('');
+  if (T.mode !== 'now') h += tripWhenCard();
+  h += `<div class="sec">${T.mode === 'arr' ? 'Perillä viimeistään ' + fmtWhen(T.t) : T.mode === 'dep' ? 'Lähtö ' + fmtWhen(T.t) + ' jälkeen' : 'Reittivaihtoehdot'}</div>` + T.plans.map((p, i) => tripCard(p, i) + (T.sel === i ? tripSteps(p) : '')).join('');
   return h;
+}
+
+// ---------- trips at a chosen time ----------
+const fmtWhen = t => {
+  const d = new Date(t * 1000), today = new Date(now() * 1000);
+  const day = d.toLocaleDateString('fi-FI', { timeZone: 'Europe/Helsinki' }) === today.toLocaleDateString('fi-FI', { timeZone: 'Europe/Helsinki' }) ? ''
+    : d.toLocaleDateString('fi-FI', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'Europe/Helsinki' }) + ' ';
+  return day + 'klo ' + fmtClock(t);
+};
+const defaultTripTime = () => Math.ceil((now() + 3600) / 900) * 900;
+function localInput(t) {
+  const d = new Date(t * 1000), z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+function tripDateTime() {
+  const T = S.trip, iso = t => new Date(t * 1000).toISOString();
+  if (T.mode === 'arr' && T.t) return { latestArrival: iso(T.t) };
+  if (T.mode === 'dep' && T.t) return { earliestDeparture: iso(T.t) };
+  return { earliestDeparture: iso(now()) };
+}
+// Weather forecast for the hour of a planned trip (Open-Meteo, up to 16 days ahead).
+async function loadTripWeather() {
+  const T = S.trip; T.wx = null;
+  if (T.mode === 'now' || !T.t || T.t - now() > 15 * 86400 || T.t < now()) return;
+  const d = new Date(T.t * 1000), z = n => String(n).padStart(2, '0');
+  const hr = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:00`;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=60.4518&longitude=22.2666&hourly=temperature_2m,precipitation,snowfall,weather_code,wind_speed_10m&timezone=Europe%2FHelsinki&wind_speed_unit=ms&start_hour=${hr}&end_hour=${hr}`);
+    const h = (await r.json()).hourly; if (!h?.time?.length) return;
+    T.wx = { temp: h.temperature_2m[0], rain: h.precipitation[0], snow: h.snowfall[0], code: h.weather_code[0], wind: h.wind_speed_10m[0] };
+    renderDynamic(true);
+  } catch {}
+}
+function tripWhenCard() {
+  const T = S.trip, w = T.wx, far = T.t - now() > 3600;
+  let wx = '';
+  if (w) {
+    const c = w.code, kind = w.snow > 0 || [71, 73, 75, 77, 85, 86].includes(c) ? 'lumisadetta' : w.rain > 0.1 || (c >= 51 && c <= 67) || (c >= 80 && c <= 82) ? 'sadetta'
+      : c >= 95 ? 'ukkosta' : c === 45 || c === 48 ? 'sumua' : c <= 1 ? 'selkeää' : 'pilvistä';
+    const tip = kind === 'lumisadetta' ? 'Varaa kävelyyn lisäaikaa ja ota aikaisempi bussi.' : kind === 'sadetta' || kind === 'ukkosta' ? 'Ota sateenvarjo mukaan.'
+      : w.temp <= 0 && w.temp > -4 ? 'Voi olla liukasta.' : w.temp <= -15 ? 'Kova pakkanen, pukeudu lämpimästi.' : w.wind >= 10 ? 'Kova tuuli.' : '';
+    wx = `<div class="b">${w.temp > 0 ? '+' : ''}${Math.round(w.temp)}° · ${kind}${w.wind >= 8 ? ` · tuulta ${Math.round(w.wind)} m/s` : ''}</div>${tip ? `<div class="small" style="margin-top:2px">${tip}</div>` : ''}`;
+  }
+  return `<div class="card small" style="margin-top:12px;line-height:1.45"><div class="tiny muted" style="margin-bottom:4px">${esc(fmtWhen(T.t))}</div>
+    ${wx || (T.t - now() > 15 * 86400 ? '<div class="muted">Sääennustetta ei vielä ole näin pitkälle.</div>' : '')}
+    ${far ? '<div class="tiny muted" style="margin-top:6px">Ajat ovat Fölin aikataulun mukaisia. Liveajat ja myöhästymiset näkyvät, kun lähtöön on alle tunti.</div>' : ''}</div>`;
+}
+
+// ---------- Föli service alerts (detours, stops out of use) ----------
+S.alerts = [];
+S.openAlert = null;
+const ALERTS_Q = `{ alerts(feeds: ["FOLI"]) { id alertHeaderText alertDescriptionText effectiveStartDate effectiveEndDate
+  entities { __typename ... on Route { shortName } ... on Stop { code name } } } }`;
+async function loadAlerts() {
+  if (!hasRouting()) return;
+  try {
+    let d;
+    if (S.dtKey) d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: ALERTS_Q });
+    else { const r = await fetch(PROXY, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'alerts' }) }); if (!r.ok) return; d = await r.json(); }
+    S.alerts = (d.data?.alerts || []).map(a => {
+      const ents = a.entities || [];
+      return { id: a.id, head: a.alertHeaderText || '', desc: a.alertDescriptionText || '', start: a.effectiveStartDate || 0, end: a.effectiveEndDate || 9e9,
+        lines: ents.filter(e => e.__typename === 'Route').map(e => lineKey(e.shortName)), stops: ents.filter(e => e.__typename === 'Stop').map(e => String(e.code)) };
+    });
+    renderDynamic();
+  } catch {}
+}
+// Alerts that touch this line or these stops at time `at`. stops: [{code, name}] or [{stop:{code}, name}].
+function alertsFor(line, stops = [], at = now()) {
+  const lk = line ? lineKey(line) : null;
+  const codes = stops.map(x => String(x?.code ?? x?.stop?.code ?? '')).filter(Boolean);
+  const names = stops.map(x => x?.name).filter(n => n && n.length >= 4);
+  return S.alerts.filter(a => a.start <= at + 1800 && a.end >= at && (
+    (lk && a.lines.includes(lk)) || codes.some(c => a.stops.includes(c)) ||
+    (!a.lines.length && names.some(n => (a.head + ' ' + a.desc).includes(n)))));
+}
+function alertsHTML(list) {
+  return list.slice(0, 3).map(a => `<div class="alert" data-act="alert" data-id="${esc(a.id)}"><span>⚠</span><div class="grow"><div class="b">${esc(a.head)}</div>
+    ${S.openAlert === a.id && a.desc && a.desc !== a.head ? `<div class="tiny" style="margin-top:4px;opacity:.85">${esc(a.desc)}</div>` : ''}</div></div>`).join('');
+}
+
+// ---------- last bus home (evenings) ----------
+S.lastBus = null;
+const homePlace = () => S.places.find(p => /^koti$/i.test((p.label || '').trim())) || S.places.find(p => /koti/i.test(p.label || ''));
+function eveningNow() { const h = +new Date(now() * 1000).toLocaleString('fi-FI', { hour: 'numeric', hour12: false, timeZone: 'Europe/Helsinki' }); return h >= 19 || h < 4; }
+async function loadLastBus() {
+  const home = homePlace();
+  if (!home || !S.me || !hasRouting() || !eveningNow() || dist(S.me, home.pos) < 600) { S.lastBus = null; return; }
+  const L = S.lastBus;
+  if (L && Date.now() - L.at < 10 * 60000 && dist(L.from, S.me) < 300) return;
+  // Latest arrival home before 4 am: the last departure is the latest itinerary that still starts after now.
+  const d0 = new Date(now() * 1000), hel = +d0.toLocaleString('fi-FI', { hour: 'numeric', hour12: false, timeZone: 'Europe/Helsinki' });
+  const limit = new Date(d0.getTime() + ((hel < 4 ? 4 - hel : 28 - hel) * 3600 - d0.getMinutes() * 60 - d0.getSeconds()) * 1000);
+  try {
+    const q = PLAN_Q.replace('first: 5)', 'first: 5, modes: { transitOnly: true })');
+    const d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: q, variables: {
+      o: { location: { coordinate: { latitude: S.me[1], longitude: S.me[0] } }, label: 'Sijaintisi' },
+      d: { location: { coordinate: { latitude: home.pos[1], longitude: home.pos[0] } }, label: home.label || home.name },
+      dt: { latestArrival: limit.toISOString() } } });
+    const its = (d.data?.planConnection?.edges || []).map(e => e.node).filter(n => n.legs.some(l => l.mode !== 'WALK'))
+      .map(n => ({ start: Date.parse(n.start) / 1000, end: Date.parse(n.end) / 1000, legs: n.legs.map(l => ({ mode: l.mode, dur: l.duration, line: l.route?.shortName || '', start: legT(l.start), from: l.from })) }))
+      .filter(p => p.start > now() - 60).sort((a, b) => b.start - a.start);
+    S.lastBus = { at: Date.now(), from: S.me.slice(), home, plan: its[0] || null };
+    renderDynamic();
+  } catch {}
+}
+function lastBusCard() {
+  const L = S.lastBus; if (!L?.plan || !eveningNow()) return '';
+  const p = L.plan, left = p.start - now(); if (left < -60) return '';
+  const urgent = left < 15 * 60, pc = urgent ? 'var(--bad)' : 'var(--accent)';
+  const ride = p.legs.find(l => l.mode !== 'WALK');
+  return `<div class="card tap lastbus" style="--tint:${pc}" data-act="tplace" data-i="${S.places.indexOf(L.home)}">
+    <div class="row"><span style="font-size:20px">🌙</span><div class="grow"><div class="small muted">Viimeinen bussi kotiin</div>
+      <div class="b" style="font-size:19px;color:${pc}">Lähde ${left > 60 ? 'klo ' + fmtClock(p.start) : 'nyt'}</div>
+      <div class="tiny muted">${ride ? `Bussi ${esc(ride.line)} klo ${fmtClock(ride.start)} · ${esc(ride.from?.name || '')} · ` : ''}kotona ${fmtClock(p.end)}</div></div>
+      <div style="text-align:right"><div class="b num" style="color:${pc}">${left > 60 ? fmtDur(left) : 'NYT'}</div><div class="tiny muted">aikaa</div></div></div></div>`;
 }
 
 // ---------- events ----------
@@ -1229,6 +1362,7 @@ body.addEventListener('click', e => {
   else if (a === 'tdelplace') { e.stopPropagation(); S.places.splice(+el.dataset.i, 1); savePlaces(); renderDynamic(true); }
   else if (a === 'tsave') { const label = prompt('Paikan nimi (esim. Koti, Työ)', S.trip.dest.name); if (label !== null) { S.places.push({ ...S.trip.dest, label: label.trim() }); savePlaces(); toast('Paikka tallennettu ★'); renderDynamic(true); } }
   else if (a === 'treplan') { if (S.trip.dest) planTrip(S.trip.dest); }
+  else if (a === 'alert') { e.stopPropagation(); S.openAlert = S.openAlert === el.dataset.id ? null : el.dataset.id; renderDynamic(true); }
   else if (a === 'tsel') { const i = +el.dataset.i; S.trip.sel = S.trip.sel === i ? null : i; renderDynamic(true); drawTrip(); if (S.trip.sel != null) { setSnap(1); setTimeout(() => body.querySelectorAll('.trip')[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); } }
   else if (a === 'savekey') { const k = ($('#dtk')?.value || '').trim(); if (k) { S.dtKey = k; store.set('kulku.dtkey', k); toast('Avain tallennettu'); render(); } }
   else if (a === 'hero') { S.forceHero = +el.dataset.i; clearTimeout(S.heroT); S.heroT = setTimeout(() => { S.forceHero = null; renderDynamic(); }, 15 * 60000); renderDynamic(true); updateWalkLine(); body.scrollTo({ top: 0, behavior: 'smooth' }); }
@@ -1345,8 +1479,10 @@ async function main() {
   setInterval(loadWeather, 10 * 60000);
   setInterval(() => { if (map?.isStyleLoaded()) applySun(map, S.weather); }, 5 * 60000);
   pollDepartures(true);
+  loadAlerts(); setInterval(() => { if (!document.hidden) loadAlerts(); }, 5 * 60000);
+  setInterval(() => { if (!document.hidden) loadLastBus(); }, 30000); setTimeout(loadLastBus, 4000);
   setInterval(() => { if (!document.hidden) pollDepartures(); }, 12000);
-  setInterval(() => { if (!document.hidden && S.view === 'trip' && S.trip.dest && !S.trip.busy && Date.now() - S.trip.at > 60000) { const sel = S.trip.sel; planTrip(S.trip.dest).then(() => { if (sel != null && S.trip.plans?.[sel]) { S.trip.sel = sel; render(); } }); } }, 15000);
+  setInterval(() => { if (!document.hidden && S.view === 'trip' && S.trip.dest && S.trip.mode === 'now' && !S.trip.busy && Date.now() - S.trip.at > 60000) { const sel = S.trip.sel; planTrip(S.trip.dest).then(() => { if (sel != null && S.trip.plans?.[sel]) { S.trip.sel = sel; render(); } }); } }, 15000);
   setInterval(() => { if (!document.hidden && S.view !== 'add1' && S.view !== 'add2' && S.view !== 'add3') renderDynamic(); }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshVehicles(); pollDepartures(true); } });
 }
