@@ -274,3 +274,21 @@ body.b3d .bus.sel .orb span { font-size: 14px; }
 body.b3d .bus.sel::before { top: calc(50% - 27px); height: 27px; }
 body.b3d .bus.sel::after { display: none; }
 body.b3d .bus.mine .orb { box-shadow: 0 0 0 2px #fff, 0 0 16px var(--c); }
+/* trip planner */
+.where { display: flex; align-items: center; gap: 12px; margin-top: 12px; --tint: var(--accent); }
+.where .ic { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: rgba(92, 220, 255, .14); flex: none; }
+.where .ic svg { width: 18px; height: 18px; stroke: var(--accent); fill: none; stroke-width: 2.4; }
+.chip.pl { padding: 6px 12px 6px 10px; }
+.chip.pl svg { width: 13px; height: 13px; fill: var(--accent); }
+.trip.on { outline: 1.5px solid var(--accent); }
+.chain { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chain .lsep { color: var(--muted); font-size: 13px; }
+.lg.walk { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted); font-weight: 650; }
+.lg.walk svg { width: 15px; height: 15px; fill: var(--muted); }
+.tsteps { margin: -4px 0 14px; padding: 4px 4px 0 6px; }
+.tstep { display: flex; gap: 12px; padding: 10px 0; position: relative; }
+.tstep .ti { width: 40px; flex: none; display: grid; justify-items: center; align-content: start; position: relative; }
+.tstep .ti > svg { width: 20px; height: 20px; fill: var(--c); }
+.tstep::before { content: ""; position: absolute; left: 25px; top: 34px; bottom: -8px; width: 3px; border-radius: 2px; background: var(--c); opacity: .5; }
+.tstep:last-child::before { display: none; }
+.tstep .ti .live, .tstep svg[width="12"] { vertical-align: -1px; }
