@@ -1,6 +1,6 @@
 {
-  "name": "Kulku – Turun bussit livenä",
-  "short_name": "Kulku",
+  "name": "Mis ny? – Turun bussit livenä",
+  "short_name": "Mis ny?",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

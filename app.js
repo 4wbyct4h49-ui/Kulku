@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=9';
-import { createBusLayer } from './bus3dmap.js?v=9';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=9';
-import { addBuildings } from './buildings.js?v=9';
+import { mountBus3D } from './bus3d.js?v=10';
+import { createBusLayer } from './bus3dmap.js?v=10';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=10';
+import { addBuildings } from './buildings.js?v=10';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -600,7 +600,7 @@ function statusHTML() {
 
 function renderHome() {
   body.innerHTML = `
-    <div class="hdr"><div class="t"><div class="brand">Kulku</div><div class="status" id="status">${statusHTML()}</div></div>
+    <div class="hdr"><div class="t"><div class="brand">Mis ny?</div><div class="status" id="status">${statusHTML()}</div></div>
       <button class="cbtn" data-act="settings" aria-label="Asetukset"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
       <button class="cbtn" data-act="add" aria-label="Lisää oma bussi">+</button></div>
     <label class="search">${ICON.search}<input id="q" type="search" placeholder="Hae linjaa tai pysäkkiä" autocomplete="off" value="${esc(S.query)}"></label>
@@ -625,7 +625,7 @@ function homeDyn() {
   if (!S.favs.length) {
     h += '<div class="sec">Omat bussit</div>';
     h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
-      <div class="small muted">Valitse pysäkki ja linja. Kulku kertoo, milloin lähteä ja ehditkö kävellen.</div></div></div>`;
+      <div class="small muted">Valitse pysäkki ja linja. Sovellus kertoo, milloin lähteä ja ehditkö kävellen.</div></div></div>`;
   } else {
     const ranked = rankedFavs(), hero = heroFav(), hi = S.favs.indexOf(hero);
     h += `<div class="sec">${periodName()} · nyt</div>` + favCard(hero, hi);
@@ -747,7 +747,7 @@ function vehicleDyn() {
     <div class="btn2"><button class="follow ${S.onboard === v.id ? 'on' : ''}" data-act="${S.onboard === v.id ? 'offboard' : 'onboard'}" data-id="${esc(v.id)}">
       <span class="grow">${S.onboard === v.id ? 'Olet tässä bussissa' : 'Olen tässä bussissa'}</span><span>${S.onboard === v.id ? '◉' : '○'}</span></button>
       <button class="follow" data-act="share" data-id="${esc(v.id)}"><span class="grow">Jaa matka</span><span>↗</span></button></div>`;
-  if (S.onboard === v.id) h += `<div class="small muted" style="margin:10px 2px 0">Napauta alta pysäkkiä, jolla jäät pois. Kulku kertoo perilläoloajan ja muistuttaa ennen pysäkkiä.</div>`;
+  if (S.onboard === v.id) h += `<div class="small muted" style="margin:10px 2px 0">Napauta alta pysäkkiä, jolla jäät pois. Sovellus kertoo perilläoloajan ja muistuttaa ennen pysäkkiä.</div>`;
   // Favourite stop on this route: when to leave.
   for (const call of v.onward) {
     const f = S.favs.find(x => x.stop === call.code && lineKey(x.line) === lineKey(v.line));
@@ -993,7 +993,7 @@ async function shareTrip(id) {
     if (c) text += `, perillä ${c.name} noin klo ${fmtClock(c.exp)}`;
   }
   text += '. Seuraa livenä:';
-  try { if (navigator.share) { await navigator.share({ title: 'Kulku', text, url }); return; } }
+  try { if (navigator.share) { await navigator.share({ title: 'Mis ny?', text, url }); return; } }
   catch (e) { if (e?.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(text + ' ' + url); toast('Linkki kopioitu'); } catch { toast(url); }
 }
@@ -1205,7 +1205,7 @@ function tripDyn() {
     if (T.q) h += T.sugg.length ? '<div class="sec">Tulokset</div>' + T.sugg.map((s, i) => `<div class="li" data-act="tpick" data-i="${i}"><span class="ico">${s.kind === 'stop' ? ICON.bus : ICON.star}</span>
       <div class="grow"><div class="b small">${esc(s.name)}</div><div class="tiny muted">${esc(s.sub || '')}</div></div><span class="chev">›</span></div>`).join('')
       : `<div class="small muted" style="margin-top:14px">${T.err === 'badkey' ? 'Avain ei kelpaa. Tarkista se asetuksista.' : 'Haetaan…'}</div>`;
-    if (!T.q && !S.places.length) h += '<div class="small muted" style="margin-top:14px">Kirjoita osoite, paikka tai pysäkki. Kulku etsii bussit, vaihdot ja perilläoloajan.</div>';
+    if (!T.q && !S.places.length) h += '<div class="small muted" style="margin-top:14px">Kirjoita osoite, paikka tai pysäkki. Sovellus etsii bussit, vaihdot ja perilläoloajan.</div>';
     return h;
   }
   const saved = S.places.some(p => p.name === T.dest.name && Math.abs(p.pos[0] - T.dest.pos[0]) < 1e-4);
