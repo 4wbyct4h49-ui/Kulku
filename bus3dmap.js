@@ -121,6 +121,7 @@ export function createBusLayer(maplibregl, origin, getBuses) {
           ring.material.color.set(b.color);
         }
       }
+      if (shown.size > n + 60) { const live = new Set(buses.map(x => x.id)); for (const id of shown.keys()) if (!live.has(id)) shown.delete(id); }
       for (const m of meshes) { m.count = n; m.instanceMatrix.needsUpdate = true; }
       if (meshes[0].instanceColor) meshes[0].instanceColor.needsUpdate = true;
       camera.projectionMatrix = new THREE.Matrix4().fromArray(args.defaultProjectionData.mainMatrix).multiply(base);

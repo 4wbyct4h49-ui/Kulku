@@ -1,4 +1,4 @@
-import { tintBuildings } from './buildings.js?v=6';
+import { tintBuildings } from './buildings.js?v=7';
 // Real sun position, live Turku weather, and rain/snow falling over the 3D map.
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 
@@ -106,11 +106,18 @@ export function startPrecipitation(canvas, getWeather, getBearing) {
     x: Math.random() * (W + 200) - 100, y: top ? -10 - Math.random() * 40 : Math.random() * H,
     z: .4 + Math.random() * .8, s: w.kind === 'snow' ? 1 + Math.random() * 2.4 : 1, ph: Math.random() * 6.28
   });
+  let idle = false;
   function frame(t) {
-    requestAnimationFrame(frame);
-    if (document.hidden) return;
     const w = getWeather();
     const want = !w || reduce ? 0 : w.kind === 'snow' ? Math.round(70 + w.intensity * 220) : (w.kind === 'rain' || w.kind === 'storm') ? Math.round(80 + w.intensity * 260) : 0;
+    // No rain or snow, or app in background: stop animating and check again in a few seconds (saves battery).
+    if (!want || document.hidden) {
+      if (!idle) { g.clearRect(0, 0, W, H); parts = []; kind = ''; idle = true; }
+      setTimeout(() => requestAnimationFrame(frame), 3000);
+      return;
+    }
+    idle = false;
+    requestAnimationFrame(frame);
     if (w?.kind !== kind) { parts = []; kind = w?.kind; }
     while (parts.length < want) parts.push(spawn(w, false));
     if (parts.length > want) parts.length = want;

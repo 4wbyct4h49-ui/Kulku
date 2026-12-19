@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js';
-import { createBusLayer } from './bus3dmap.js?v=6';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=6';
-import { addBuildings } from './buildings.js?v=6';
+import { mountBus3D } from './bus3d.js?v=7';
+import { createBusLayer } from './bus3dmap.js?v=7';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=7';
+import { addBuildings } from './buildings.js?v=7';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -564,11 +564,19 @@ function render() {
   body.scrollTop = 0;
   updateWalkLine();
 }
-function renderDynamic() {
-  if (S.view === 'home') { const d = $('#homeDyn'); if (d && !S.query) d.innerHTML = homeDyn(); $('#status') && ($('#status').innerHTML = statusHTML()); }
-  else if (S.view === 'vehicle') { const d = $('#vDyn'); if (d) d.innerHTML = vehicleDyn(); }
-  else if (S.view === 'stop') { const d = $('#sDyn'); if (d) d.innerHTML = stopDyn(); }
-  else if (S.view === 'line') { const d = $('#lDyn'); if (d) d.innerHTML = lineDyn(); }
+// Live parts of the sheet are redrawn every second. Never swap them while a finger is down
+// (iOS drops the tap if the element under it is replaced), and only touch the DOM when the text changed.
+let pressing = 0;
+addEventListener('pointerdown', () => { pressing = Date.now(); }, true);
+addEventListener('pointerup', () => { setTimeout(() => { pressing = 0; }, 400); }, true);
+addEventListener('pointercancel', () => { pressing = 0; }, true);
+function put(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
+function renderDynamic(force) {
+  if (pressing && Date.now() - pressing < 1500 && !force) return;
+  if (S.view === 'home') { if (!S.query) put($('#homeDyn'), homeDyn()); put($('#status'), statusHTML()); }
+  else if (S.view === 'vehicle') put($('#vDyn'), vehicleDyn());
+  else if (S.view === 'stop') put($('#sDyn'), stopDyn());
+  else if (S.view === 'line') put($('#lDyn'), lineDyn());
 }
 
 function statusHTML() {
@@ -897,18 +905,19 @@ function favMini(f, idx) {
 }
 
 // ---------- "I'm on the bus" ----------
+function say(text) { try { const u = new SpeechSynthesisUtterance(text); u.lang = 'fi-FI'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch {} }
 function startOnboard(id, manual) {
   const v = S.vehicles.get(id); if (!v) return;
   S.onboard = id; S.obManual = manual; S.onboardDest = null; S.obFar = 0; S.obWarned = null;
   toast(`Olet bussissa ${v.line} → ${v.dest}`);
   for (const [vid, m] of S.markers) styleMarker(vid, m.el);
-  if (S.view === 'home') render(); else renderDynamic();
+  if (S.view === 'home') render(); else renderDynamic(true);
 }
 function endOnboard(msg) {
   S.onboard = null; S.onboardDest = null; S.obScore.clear();
   if (msg) toast(msg);
   for (const [vid, m] of S.markers) styleMarker(vid, m.el);
-  if (S.view === 'home') render(); else renderDynamic();
+  if (S.view === 'home') render(); else renderDynamic(true);
 }
 function detectOnboard() {
   if (!S.me) return;
@@ -923,7 +932,7 @@ function detectOnboard() {
       if (v.nextCode === S.onboardDest && S.obWarned !== S.onboardDest) {
         S.obWarned = S.onboardDest;
         toast('Jää pois seuraavalla pysäkillä');
-        try { const u = new SpeechSynthesisUtterance('Jää pois seuraavalla pysäkillä'); u.lang = 'fi-FI'; speechSynthesis.speak(u); } catch {}
+        say('Jää pois seuraavalla pysäkillä');
         try { navigator.vibrate?.([200, 100, 200]); } catch {}
       }
     }
@@ -984,7 +993,7 @@ function handleHash() {
   } else if (kind === 'line' && val) openLine(val.toUpperCase());
   else if (kind === 'stop' && S.stops.has(val)) selectStop(val);
   else if (kind === 'fav') {
-    const n = +val; if (S.favs[n]) { S.forceHero = n; S.focus = null; S.view = 'home'; render(); }
+    const n = +val; if (S.favs[n]) { S.forceHero = n; S.focus = null; S.lineFilter = null; S.view = 'home'; setRoute([]); for (const [id, m] of S.markers) styleMarker(id, m.el); renderBeacons(); render(); }
   }
 }
 
@@ -1019,11 +1028,11 @@ body.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act;
   if (a === 'settings') { S.view = 'settings'; setSnap(2); render(); }
-  else if (a === 'hero') { S.forceHero = +el.dataset.i; clearTimeout(S.heroT); S.heroT = setTimeout(() => { S.forceHero = null; renderDynamic(); }, 15 * 60000); renderDynamic(); updateWalkLine(); body.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else if (a === 'hero') { S.forceHero = +el.dataset.i; clearTimeout(S.heroT); S.heroT = setTimeout(() => { S.forceHero = null; renderDynamic(); }, 15 * 60000); renderDynamic(true); updateWalkLine(); body.scrollTo({ top: 0, behavior: 'smooth' }); }
   else if (a === 'onboard') startOnboard(el.dataset.id, true);
   else if (a === 'offboard') { e.stopPropagation(); endOnboard(); }
   else if (a === 'share') { e.stopPropagation(); shareTrip(el.dataset.id); }
-  else if (a === 'dest') { S.onboardDest = S.onboardDest === el.dataset.code ? null : el.dataset.code; S.obWarned = null; renderDynamic(); if (S.onboardDest) toast('Muistutan ennen pysäkkiä'); }
+  else if (a === 'dest') { S.onboardDest = S.onboardDest === el.dataset.code ? null : el.dataset.code; S.obWarned = null; renderDynamic(true); if (S.onboardDest) { toast('Muistutan ennen pysäkkiä'); say('Muistutan ennen pysäkkiä'); } }
   else if (a === 'addwhen') { S.addWhen = el.dataset.w; $('#whenSeg').innerHTML = whenSeg(S.addWhen, 'addwhen'); }
   else if (a === 'setwhen') { const f = S.favs[+el.dataset.i]; if (f) { f.when = el.dataset.w; saveFavs(); render(); } }
   else if (a === 'copylink') { navigator.clipboard?.writeText(el.dataset.url).then(() => toast('Linkki kopioitu'), () => toast(el.dataset.url)); }
@@ -1040,7 +1049,7 @@ body.addEventListener('click', e => {
   else if (a === 'line') openLine(el.dataset.line);
   else if (a === 'clearfilter') { S.lineFilter = null; S.focus = null; S.view = 'home'; for (const [id, m] of S.markers) styleMarker(id, m.el); render(); }
   else if (a === 'lineadd') { S.addStop = el.dataset.code; S.addOnlyLine = S.lineFilter; S.addBuffer = 1; S.view = 'add2'; render(); }
-  else if (a === 'follow') { S.follow = !S.follow; renderDynamic(); followFocus(true); }
+  else if (a === 'follow') { S.follow = !S.follow; renderDynamic(true); followFocus(true); }
   else if (a === 'fav') {
     if (e.target.closest('[data-act="delfav"]')) return;
     const f = S.favs[+el.dataset.i]; if (!f) return;
@@ -1053,15 +1062,15 @@ body.addEventListener('click', e => {
     e.stopPropagation();
     const f = S.favs[+el.dataset.i]; if (!f) return;
     const i = +el.dataset.i;
-    if (S.confirmDel === i) { S.confirmDel = null; S.favs.splice(i, 1); saveFavs(); renderBeacons(); renderDynamic(); toast('Poistettu omista busseista'); }
-    else { S.confirmDel = i; renderDynamic(); clearTimeout(S.confirmT); S.confirmT = setTimeout(() => { S.confirmDel = null; renderDynamic(); }, 3500); }
+    if (S.confirmDel === i) { S.confirmDel = null; S.favs.splice(i, 1); S.forceHero = null; saveFavs(); renderBeacons(); renderDynamic(true); toast('Poistettu omista busseista'); }
+    else { S.confirmDel = i; renderDynamic(true); clearTimeout(S.confirmT); S.confirmT = setTimeout(() => { S.confirmDel = null; renderDynamic(); }, 3500); }
   }
   else if (a === 'star') {
     e.stopPropagation();
     const code = S.focus.id, line = el.dataset.line, dest = el.dataset.dest, f = findFav(line, code, dest);
     if (f) { S.favs = S.favs.filter(x => x !== f); toast('Poistettu omista busseista'); }
     else { S.favs.push({ line, stop: code, name: S.stops.get(code)?.name || code, head: dest, buffer: 1 }); toast(`Linja ${line} lisätty omiin busseihin`); }
-    saveFavs(); renderBeacons(); renderDynamic();
+    saveFavs(); renderBeacons(); renderDynamic(true);
   }
   else if (a === 'pickstop') { S.addStop = el.dataset.code; S.view = 'add2'; render(); }
   else if (a === 'pickline') { S.addLine = { line: el.dataset.line, dest: el.dataset.dest }; S.view = 'add3'; render(); }
@@ -1070,8 +1079,11 @@ body.addEventListener('click', e => {
   else if (a === 'buf') { S.addBuffer = clamp(S.addBuffer + +el.dataset.d, 0, 10); $('#bufv').textContent = S.addBuffer + ' min'; }
   else if (a === 'savefav') {
     const st = S.stops.get(S.addStop), { line, dest } = S.addLine;
-    if (!findFav(line, st.code, dest)) S.favs.push({ line, stop: st.code, name: st.name, head: dest || '', buffer: S.addBuffer, label: $('#flabel').value.trim(), when: S.addWhen || 'auto' });
-    saveFavs(); S.view = 'home'; setSnap(1); render(); renderBeacons(); pollDepartures(true); toast('Tallennettu ★');
+    const label = $('#flabel').value.trim(), old = findFav(line, st.code, dest);
+    // Already saved: update it instead of silently ignoring the new name and settings.
+    if (old) Object.assign(old, { buffer: S.addBuffer, when: S.addWhen || 'auto' }, label ? { label } : {});
+    else S.favs.push({ line, stop: st.code, name: st.name, head: dest || '', buffer: S.addBuffer, label, when: S.addWhen || 'auto' });
+    saveFavs(); S.view = 'home'; setSnap(1); render(); renderBeacons(); pollDepartures(true); toast(old ? 'Oma bussi päivitetty ★' : 'Tallennettu ★');
   }
 });
 
