@@ -1062,8 +1062,8 @@ const PLAN_Q = `query($o: PlanLabeledLocationInput!, $d: PlanLabeledLocationInpu
         legGeometry { points } } } } } }`;
 
 // Route search goes straight to Digitransit with your own key, or through Kulku's proxy, which keeps a shared key hidden.
-const PROXY = location.hostname.endsWith('.netlify.app') ? '/api/dt' : (store.get('kulku.proxy', '') || 'PROXY_URL_HERE');
-const hasRouting = () => !!S.dtKey || !PROXY.includes('PROXY_URL_HERE');
+const PROXY = location.hostname.endsWith('.netlify.app') ? '/api/dt' : (store.get('kulku.proxy', '') || 'https://kulku.netlify.app/api/dt');
+const hasRouting = () => !!S.dtKey || !!PROXY;
 async function dtFetch(url, body) {
   if (!hasRouting()) throw new Error('nokey');
   let r;
