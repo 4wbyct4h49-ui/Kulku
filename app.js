@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=8';
-import { createBusLayer } from './bus3dmap.js?v=8';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=8';
-import { addBuildings } from './buildings.js?v=8';
+import { mountBus3D } from './bus3d.js?v=9';
+import { createBusLayer } from './bus3dmap.js?v=9';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=9';
+import { addBuildings } from './buildings.js?v=9';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -1061,10 +1061,15 @@ const PLAN_Q = `query($o: PlanLabeledLocationInput!, $d: PlanLabeledLocationInpu
         trip { gtfsId }
         legGeometry { points } } } } } }`;
 
+// Route search goes straight to Digitransit with your own key, or through Kulku's proxy, which keeps a shared key hidden.
+const PROXY = location.hostname.endsWith('.netlify.app') ? '/api/dt' : (store.get('kulku.proxy', '') || 'PROXY_URL_HERE');
+const hasRouting = () => !!S.dtKey || !PROXY.includes('PROXY_URL_HERE');
 async function dtFetch(url, body) {
-  if (!S.dtKey) throw new Error('nokey');
-  const r = await fetch(url, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': S.dtKey }, body: JSON.stringify(body) }
+  if (!hasRouting()) throw new Error('nokey');
+  let r;
+  if (S.dtKey) r = await fetch(url, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': S.dtKey }, body: JSON.stringify(body) }
     : { headers: { 'digitransit-subscription-key': S.dtKey } });
+  else r = await fetch(body ? PROXY : PROXY + '?' + url.split('?')[1], body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   if (r.status === 401 || r.status === 403) throw new Error('badkey');
   if (!r.ok) throw new Error('http ' + r.status);
   return r.json();
@@ -1075,7 +1080,7 @@ async function geocode(q) {
   // Föli stops match at once from the local list; addresses and places come from Digitransit.
   const stops = searchStops(q, 4).map(s => ({ name: s.name, sub: 'Pysäkki ' + s.code, pos: s.pos, kind: 'stop' }));
   S.trip.sugg = stops; renderDynamic(true);
-  if (!S.dtKey || q.length < 2) return;
+  if (!hasRouting() || q.length < 2) return;
   const f = S.me || TURKU;
   try {
     // Autocomplete: suggestions while typing, kept to the Föli area and nearest to you first.
@@ -1189,7 +1194,7 @@ function renderTrip() {
 function tripDyn() {
   const T = S.trip;
   let h = '';
-  if (!S.dtKey) return `<div class="card small" style="--tint:var(--warn);margin-top:14px;line-height:1.5"><div class="b" style="margin-bottom:6px">Reittihaku tarvitsee Digitransit-avaimen</div>
+  if (!hasRouting()) return `<div class="card small" style="--tint:var(--warn);margin-top:14px;line-height:1.5"><div class="b" style="margin-bottom:6px">Reittihaku tarvitsee Digitransit-avaimen</div>
     Hae ilmainen avain osoitteesta portal-api.digitransit.fi ja liitä se tähän. Avain tallentuu vain tähän puhelimeen.
     <label class="field" style="margin-top:10px"><input id="dtk" placeholder="Digitransit-avain" autocomplete="off"></label>
     <button class="primary" data-act="savekey">Tallenna avain</button></div>`;

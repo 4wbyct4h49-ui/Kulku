@@ -1,0 +1,46 @@
+// Kulku route-search proxy: keeps the Digitransit key on the server, so anyone with the app link can plan trips.
+// Set the key in Netlify: Site configuration → Environment variables → DT_KEY.
+const DT = 'https://api.digitransit.fi';
+const ROUTING = `${DT}/routing/v2/waltti/gtfs/v1`;
+const GEO = `${DT}/geocoding/v1/autocomplete`;
+const GEO_PARAMS = ['text', 'lang', 'layers', 'size', 'focus.point.lat', 'focus.point.lon',
+  'boundary.rect.min_lat', 'boundary.rect.max_lat', 'boundary.rect.min_lon', 'boundary.rect.max_lon'];
+
+function allowed(origin, self) {
+  if (!origin) return true;                       // same-origin requests and simple clients
+  const extra = (Netlify.env.get('ALLOWED_ORIGINS') || '').split(',').map(s => s.trim()).filter(Boolean);
+  return origin === self || origin.endsWith('.github.io') || origin.endsWith('.netlify.app') || extra.includes(origin);
+}
+
+export default async (req) => {
+  const url = new URL(req.url), origin = req.headers.get('origin');
+  const cors = { 'access-control-allow-origin': origin || '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'content-type', 'vary': 'origin' };
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  if (!allowed(origin, url.origin)) return new Response('forbidden', { status: 403, headers: cors });
+  const key = Netlify.env.get('DT_KEY');
+  if (!key) return new Response(JSON.stringify({ error: 'DT_KEY missing' }), { status: 500, headers: { ...cors, 'content-type': 'application/json' } });
+
+  let upstream;
+  if (req.method === 'GET') {
+    // Place search: only the parameters the app uses are passed on.
+    const q = new URLSearchParams();
+    for (const k of GEO_PARAMS) { const v = url.searchParams.get(k); if (v != null) q.set(k, v.slice(0, 120)); }
+    if (!q.get('text')) return new Response('text missing', { status: 400, headers: cors });
+    upstream = await fetch(`${GEO}?${q}`, { headers: { 'digitransit-subscription-key': key } });
+  } else if (req.method === 'POST') {
+    // Trip plans only: one planConnection query, small body.
+    const body = await req.text();
+    if (body.length > 6000) return new Response('too large', { status: 413, headers: cors });
+    let j; try { j = JSON.parse(body); } catch { return new Response('bad json', { status: 400, headers: cors }); }
+    if (typeof j.query !== 'string' || !/^\s*query[\s\S]*planConnection/.test(j.query) || /mutation/i.test(j.query))
+      return new Response('only trip plans', { status: 400, headers: cors });
+    upstream = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
+      body: JSON.stringify({ query: j.query, variables: j.variables || {} }) });
+  } else return new Response('method', { status: 405, headers: cors });
+
+  return new Response(upstream.body, { status: upstream.status, headers: { ...cors, 'content-type': 'application/json',
+    'cache-control': req.method === 'GET' && upstream.ok ? 'public, max-age=86400' : 'no-store' } });
+};
+
+export const config = { path: '/api/dt' };

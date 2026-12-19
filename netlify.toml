@@ -1,0 +1,4 @@
+# Netlify hosts the same static app plus the route-search proxy (netlify/functions/dt.mjs).
+[build]
+  publish = "."
+  command = ""
