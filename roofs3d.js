@@ -3,8 +3,9 @@
 import * as THREE from './vendor/three.module.js';
 
 const MINZOOM = 15.3;
-const MAX_H = 13;          // only low buildings (houses, villas, sheds) get a pitched roof
-const MAX_AREA = 900;      // m²
+const MAX_H = 9;           // only low buildings (houses, villas, sheds) get a pitched roof
+const MAX_AREA = 260;      // m²; apartment blocks are bigger than this
+const MAX_LEN = 26, MAX_DEPTH = 13; // metres; a long or deep block is not a house
 const MIN_FILL = .78;      // footprint must nearly fill its bounding rectangle
 
 // Turku roofs: red tile, dark sheet metal, brown, grey. Muted to suit the dark map.
@@ -74,6 +75,7 @@ export function createRoofLayer(maplibregl, origin, sourceId) {
       let cU = (r.mnU + r.mxU) / 2, cV = (r.mnV + r.mxV) / 2;
       const cx = cU * ux - cV * uy, cz = cU * uy + cV * ux;
       if (W > L) { [L, W] = [W, L]; [ux, uy] = [-uy, ux]; }
+      if (L > MAX_LEN || W > MAX_DEPTH) continue;
       const vx = -uy, vz = ux;                  // across the ridge
       const rise = Math.min(6, Math.max(1.6, W * .38));
       const hl = L / 2, hw = W / 2;
