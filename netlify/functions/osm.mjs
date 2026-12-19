@@ -33,15 +33,16 @@ export default async (req) => {
     return new Response('bad tile', { status: 400, headers: cors });
   const w = tile2lon(x), e = tile2lon(x + 1), n = tile2lat(y), s = tile2lat(y + 1);
   const q = `[out:json][timeout:25];way["building"](${s.toFixed(6)},${w.toFixed(6)},${n.toFixed(6)},${e.toFixed(6)});out tags center qt;`;
-  let data = null;
+  let data = null; const errs = [];
   for (const m of MIRRORS) {
     try {
       const r = await fetch(m, { method: 'POST', body: 'data=' + encodeURIComponent(q),
         headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Kulku bus map (kulku.netlify.app)' } });
       if (r.ok) { data = await r.json(); break; }
-    } catch { /* try the next mirror */ }
+      errs.push(r.status + ' ' + (await r.text()).slice(0, 120));
+    } catch (e) { errs.push(String(e).slice(0, 120)); /* try the next mirror */ }
   }
-  if (!data) return new Response(JSON.stringify({ error: 'overpass' }), { status: 502, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  if (!data) return new Response(JSON.stringify({ error: 'overpass', errs }), { status: 502, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
   const b = [];
   for (const el of data.elements || []) {
     const t = el.tags || {}, c = el.center; if (!c) continue;
