@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
 import { mountBus3D } from './bus3d.js';
-import { createBusLayer } from './bus3dmap.js?v=5';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=5';
-import { addBuildings } from './buildings.js?v=5';
+import { createBusLayer } from './bus3dmap.js?v=6';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=6';
+import { addBuildings } from './buildings.js?v=6';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -294,12 +294,16 @@ async function initMap() {
 function decorateStyle() {
   const style = map.getStyle();
   const vec = Object.entries(style.sources).find(([, s]) => s.type === 'vector')?.[0];
-  const firstSymbol = style.layers.find(l => l.type === 'symbol')?.id;
+  // Labels that sit above every road and area layer; buildings and our lines go right under them,
+  // so streets never paint across roofs.
+  const lastGround = style.layers.reduce((n, l, i) => l.type !== 'symbol' ? i : n, -1);
+  const firstSymbol = style.layers.slice(lastGround + 1).find(l => l.type === 'symbol')?.id;
   // Calm the base map: dark ground, muted labels.
   for (const l of style.layers) {
     if (l.type === 'background') map.setPaintProperty(l.id, 'background-color', '#070a12');
     if (/water/.test(l.id) && l.type === 'fill') map.setPaintProperty(l.id, 'fill-color', '#0a1424');
     if (l.type === 'fill-extrusion') map.setLayoutProperty(l.id, 'visibility', 'none');
+    if (l.type === 'fill' && /building/.test(l.id)) map.setLayoutProperty(l.id, 'visibility', 'none');
     if (l.type === 'symbol' && /poi/.test(l.id)) map.setLayoutProperty(l.id, 'visibility', 'none');
   }
   if (vec) addBuildings(map, vec, firstSymbol, sunDay());

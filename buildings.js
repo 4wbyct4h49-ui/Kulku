@@ -62,7 +62,7 @@ export function addBuildings(map, source, before, day) {
     paint: {
       'fill-extrusion-color': ['interpolate', ['linear'], H, 0, '#151c2c', 25, '#1c2740', 80, '#283a5e'],
       'fill-extrusion-height': growH(H), 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-      'fill-extrusion-opacity': 0.9, 'fill-extrusion-vertical-gradient': true
+      'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': true
     }
   }, before);
   map.addLayer({
@@ -78,7 +78,7 @@ export function addBuildings(map, source, before, day) {
     id: 'k-roofs', type: 'fill-extrusion', source, 'source-layer': 'building', minzoom: 15, filter,
     paint: {
       'fill-extrusion-color': ['step', H, '#3a4258', 13, '#434d66', 32, '#4b5a7c'],
-      'fill-extrusion-height': ['+', H, 0.35], 'fill-extrusion-base': ['max', 0, ['-', H, 0.6]],
+      'fill-extrusion-height': ['+', H, 0.12], 'fill-extrusion-base': ['max', 0, ['-', H, 0.25]],
       'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false
     }
   }, before);
@@ -92,7 +92,7 @@ export function tintBuildings(map, day, mix) {
   }
   if (map.getLayer('k-roofs')) {
     map.setPaintProperty('k-roofs', 'fill-extrusion-color',
-      ['step', H, mix('272d3d', '58607a', day), 13, mix('2c3447', '626d8a', day), 32, mix('323d56', '6a7ca3', day)]);
+      ['step', H, mix('343b4e', '6a7186', day), 13, mix('383f54', '6f7890', day), 32, mix('3d4864', '7584a6', day)]);
   }
   updateFacades(map, day);
 }

@@ -1,4 +1,4 @@
-import { tintBuildings } from './buildings.js?v=5';
+import { tintBuildings } from './buildings.js?v=6';
 // Real sun position, live Turku weather, and rain/snow falling over the 3D map.
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 
@@ -36,7 +36,7 @@ export function applySun(map, weather) {
   try {
     map.setLight({
       anchor: 'map',
-      position: [1.4, sun.altitude > -4 ? sun.azimuth : 200, Math.min(85, Math.max(15, 90 - Math.max(sun.altitude, 8)))],
+      position: [1.4, sun.altitude > -4 ? sun.azimuth : 200, Math.min(48, Math.max(20, 90 - Math.max(sun.altitude, 8)))],
       color: golden > .3 ? mix('fff2dc', 'ffa065', golden * .5) : day > .5 ? '#fff4e2' : '#8da2ff',
       intensity: .18 + day * (.42 - cloudy * .2)
     });
