@@ -3,6 +3,9 @@
 const DT = 'https://api.digitransit.fi';
 const ROUTING = `${DT}/routing/v2/waltti/gtfs/v1`;
 const GEO = `${DT}/geocoding/v1/autocomplete`;
+// Service alerts (detours, cancellations) for Föli: a fixed query, so the shared key can't be used for anything else.
+const ALERTS_Q = `{ alerts(feeds: ["FOLI"]) { id alertHeaderText alertDescriptionText alertSeverityLevel effectiveStartDate effectiveEndDate
+  entities { __typename ... on Route { shortName } ... on Stop { code name } } } }`;
 const GEO_PARAMS = ['text', 'lang', 'layers', 'size', 'focus.point.lat', 'focus.point.lon',
   'boundary.rect.min_lat', 'boundary.rect.max_lat', 'boundary.rect.min_lon', 'boundary.rect.max_lon'];
 
@@ -33,6 +36,11 @@ export default async (req) => {
     const body = await req.text();
     if (body.length > 6000) return new Response('too large', { status: 413, headers: cors });
     let j; try { j = JSON.parse(body); } catch { return new Response('bad json', { status: 400, headers: cors }); }
+    if (j.op === 'alerts') {
+      const r = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
+        body: JSON.stringify({ query: ALERTS_Q }) });
+      return new Response(r.body, { status: r.status, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
     if (typeof j.query !== 'string' || !/^\s*query[\s\S]*planConnection/.test(j.query) || /mutation/i.test(j.query))
       return new Response('only trip plans', { status: 400, headers: cors });
     upstream = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
