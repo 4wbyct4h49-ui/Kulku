@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=12';
-import { createBusLayer } from './bus3dmap.js?v=12';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=12';
-import { addBuildings } from './buildings.js?v=12';
+import { mountBus3D } from './bus3d.js?v=13';
+import { createBusLayer } from './bus3dmap.js?v=13';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=13';
+import { addBuildings } from './buildings.js?v=13';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
