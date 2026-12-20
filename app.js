@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=14';
-import { createBusLayer } from './bus3dmap.js?v=14';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=14';
-import { addBuildings } from './buildings.js?v=14';
+import { mountBus3D } from './bus3d.js?v=15';
+import { createBusLayer } from './bus3dmap.js?v=15';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=15';
+import { addBuildings } from './buildings.js?v=15';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -331,8 +331,22 @@ function decorateStyle() {
       paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-dasharray': [0.1, 1.8] } }, firstSymbol);
   }
   setBus3D(S.set.bus3d);
+  applySat();
   applySun(map, S.weather);
   updateWalkLine();
+}
+
+function applySat() {
+  if (!map?.getLayer('k-buildings')) return;
+  const on = !!S.sat;
+  if (on && !map.getSource('orto')) map.addSource('orto', { type: 'raster', tiles: [ORTO], tileSize: 256, minzoom: 5, maxzoom: 16,
+    bounds: [18, 58.5, 33, 71], attribution: 'Ilmakuva © <a href="https://www.maanmittauslaitos.fi/">Maanmittauslaitos</a>' });
+  // The photo sits under our route lines and labels; the drawn 3D blocks would hide the real roofs, so they rest.
+  if (on && !map.getLayer('k-sat')) map.addLayer({ id: 'k-sat', type: 'raster', source: 'orto',
+    paint: { 'raster-brightness-max': .86, 'raster-saturation': -.12, 'raster-contrast': .05, 'raster-fade-duration': 150 } }, 'k-buildings');
+  if (map.getLayer('k-sat')) map.setLayoutProperty('k-sat', 'visibility', on ? 'visible' : 'none');
+  for (const id of ['k-buildings', 'k-walls', 'k-roofs', 'k-roofs3d']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'none' : 'visible');
+  $('#btnSat')?.classList.toggle('on', on);
 }
 
 // ---------- 3D buses ----------
@@ -1050,6 +1064,7 @@ const DT = 'https://api.digitransit.fi';
 S.trip = { q: '', sugg: [], dest: null, plans: null, busy: false, sel: null, err: null, at: 0, mode: 'now', t: null, wx: null };
 S.places = store.get('kulku.places', []);
 S.dtKey = store.get('kulku.dtkey', '');
+S.sat = store.get('kulku.sat', false);
 const savePlaces = () => store.set('kulku.places', S.places);
 const PLAN_Q = `query($o: PlanLabeledLocationInput!, $d: PlanLabeledLocationInput!, $dt: PlanDateTimeInput!) {
   planConnection(origin: $o, destination: $d, dateTime: $dt, first: 5) {
@@ -1443,6 +1458,16 @@ $('#btnPitch').addEventListener('click', () => {
   const flat = map.getPitch() < 20;
   map.easeTo({ pitch: flat ? 62 : 0, duration: 800 });
   $('#btnPitch span').textContent = flat ? '3D' : '2D';
+});
+// Satellite (aerial photo) map: National Land Survey of Finland orthophotos through the Kulku proxy.
+const ORTO = (location.hostname.endsWith('.netlify.app') ? '' : 'https://kulku.netlify.app') + '/api/orto/{z}/{x}/{y}';
+$('#btnSat').addEventListener('click', async () => {
+  if (!S.sat) {
+    try { const r = await fetch(ORTO.replace('{z}/{x}/{y}', '14/9206/4738')); if (!r.ok) throw 0; }
+    catch { toast('Satelliittikuva ei ole vielä käytössä'); return; }
+  }
+  S.sat = !S.sat; store.set('kulku.sat', S.sat); applySat();
+  toast(S.sat ? 'Satelliittikuva' : 'Kartta');
 });
 $('#btnNorth').addEventListener('click', () => map.easeTo({ bearing: 0, duration: 700 }));
 

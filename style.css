@@ -301,3 +301,5 @@ body.b3d .bus.mine .orb { box-shadow: 0 0 0 2px #fff, 0 0 16px var(--c); }
   background: rgba(255, 184, 77, .12); box-shadow: inset 0 0 0 1px rgba(255, 184, 77, .3); color: #ffd9a0; cursor: pointer; }
 .alert > span { flex: none; }
 .lastbus { margin-bottom: 10px; }
+.mbtn.on svg { fill: #fff; }
+.mbtn.on { background: rgba(92, 220, 255, .22); }
