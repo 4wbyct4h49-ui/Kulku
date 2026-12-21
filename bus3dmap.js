@@ -1,6 +1,6 @@
 // Real 3D buses driving on the map: a MapLibre custom layer drawn with three.js.
 // One instanced mesh per bus part, so 100+ buses cost only a handful of draw calls.
-import * as THREE from './vendor/three.module.js';
+import * as THREE from './vendor/three.min.js';
 
 function mergeGeometries(list) {
   const parts = list.map(g => g.index ? g.toNonIndexed() : g);

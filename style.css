@@ -17,6 +17,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
   font: 16px/1.4 -apple-system, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased; overscroll-behavior: none; }
+[hidden] { display: none !important; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 input { font: inherit; color: inherit; }
 
@@ -303,3 +304,8 @@ body.b3d .bus.mine .orb { box-shadow: 0 0 0 2px #fff, 0 0 16px var(--c); }
 .lastbus { margin-bottom: 10px; }
 .mbtn.on svg { fill: #fff; }
 .mbtn.on { background: rgba(92, 220, 255, .22); }
+
+/* no map available */
+body.nomap #mapbtns { display: none; }
+body.nomap #map { background: radial-gradient(120% 60% at 50% 0, #13233c, var(--bg)); }
+.search + #homeDyn > .card:first-child { margin-top: 12px; }

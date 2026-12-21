@@ -1,6 +1,6 @@
 // Pitched roofs for small houses: OpenStreetMap footprints only give flat blocks, so roofs are
 // built here as real 3D gables on top of the walls. Drawn with three.js as a MapLibre custom layer.
-import * as THREE from './vendor/three.module.js';
+import * as THREE from './vendor/three.min.js';
 
 const MINZOOM = 15.3;
 const MAX_H = 9;           // only low buildings (houses, villas, sheds) get a pitched roof

@@ -1,11 +1,12 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=15';
-import { createBusLayer } from './bus3dmap.js?v=15';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=15';
-import { addBuildings } from './buildings.js?v=15';
+import { mountBus3D } from './bus3d.js?v=16';
+import { createBusLayer } from './bus3dmap.js?v=16';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=16';
+import { addBuildings } from './buildings.js?v=16';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
+const STALE = 300; // a bus that has not reported for five minutes is no longer where the data says
 const WALK = 1.35, BRISK = 1.9, RUN = 3.1; // m/s
 
 // ---------- helpers ----------
@@ -19,10 +20,20 @@ const store = {
 const fmtClock = t => new Date(t * 1000).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Helsinki' });
 const fmtDur = s => { s = Math.max(0, s); if (s < 60) return '<1 min'; const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const mins = s => Math.max(0, Math.floor(s / 60));
-const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`;
+const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10}\u00a0m` : `${(m / 1000).toFixed(1).replace('.', ',')}\u00a0km`;
 const fmtDelay = d => Math.abs(d) < 60 ? 'Ajoissa' : d > 0 ? `${Math.floor(d / 60)} min myöhässä` : `${Math.floor(-d / 60)} min etuajassa`;
 const fmtDelayShort = d => Math.abs(d) < 60 ? '±0' : d > 0 ? `+${Math.floor(d / 60)} min` : `−${Math.floor(-d / 60)} min`;
 const delayColor = d => d >= 300 ? 'var(--bad)' : d >= 120 ? 'var(--hot)' : d <= -60 ? 'var(--warn)' : 'var(--good)';
+// Turku time, whatever time zone the phone is in.
+const helParts = t => Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Helsinki', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  .formatToParts(new Date(t * 1000)).map(p => [p.type, p.value]));
+const helHour = (t = now()) => +helParts(t).hour;
+const helInput = t => { const p = helParts(t); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+function helParse(str) { // "2026-12-22T15:50" in Turku -> unix seconds
+  const u = Date.parse(str + 'Z') / 1000; if (!isFinite(u)) return NaN;
+  const off = t => Date.parse(helInput(t) + 'Z') / 1000 - t;
+  return u - off(u - off(u));
+}
 const rad = d => d * Math.PI / 180;
 function dist(a, b) { // [lon,lat]
   const R = 6371000, p1 = rad(a[1]), p2 = rad(b[1]), dp = p2 - p1, dl = rad(b[0] - a[0]);
@@ -91,20 +102,27 @@ const favKey = (line, stop, head) => `${lineKey(line)}|${stop}|${head || ''}`;
 const findFav = (line, stop, head) => S.favs.find(f => favKey(f.line, f.stop, f.head) === favKey(line, stop, head));
 
 // ---------- data ----------
-async function getJSON(path) {
-  const r = await fetch(API + path, { cache: 'no-store' });
+// Every request gives up in time, so a bad connection can never freeze the app.
+async function fetchT(url, opt = {}, ms = 12000) {
+  const ac = new AbortController(), h = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(url, { ...opt, signal: ac.signal }); const text = await r.text(); return { ok: r.ok, status: r.status, json: () => JSON.parse(text) }; }
+  finally { clearTimeout(h); }
+}
+async function getJSON(path, ms) {
+  const r = await fetchT(API + path, { cache: 'no-store' }, ms);
   if (!r.ok) throw new Error(r.status);
   return r.json();
 }
 
 async function loadStatic() {
   const cached = store.get('kulku.static', null);
-  if (cached) applyStatic(cached);
+  if (cached) { applyStatic(cached); pollDepartures(); }
   for (let i = 0; i < 5; i++) {
     try {
       S.gtfs = (await getJSON('/gtfs/')).latest;
-      const [stops, routes] = await Promise.all([getJSON(`/gtfs/v0/${S.gtfs}/stops`), getJSON(`/gtfs/v0/${S.gtfs}/routes`)]);
-      const slim = {
+      if (cached?.v === S.gtfs) return; // timetable version unchanged: the saved stop list is current
+      const [stops, routes] = await Promise.all([getJSON(`/gtfs/v0/${S.gtfs}/stops`, 45000), getJSON(`/gtfs/v0/${S.gtfs}/routes`, 45000)]);
+      const slim = { v: S.gtfs,
         stops: Object.entries(stops).map(([k, s]) => [s.stop_code || k, s.stop_name, +s.stop_lon, +s.stop_lat]),
         routes: routes.map(r => [r.route_short_name, r.route_long_name || '', r.route_color || ''])
       };
@@ -120,8 +138,9 @@ function applyStatic(d) {
   S.routes = new Map(d.routes.map(([line, name, color]) => [lineKey(line), { line, name, color }]));
   for (const [id, m] of S.markers) styleMarker(id, m.el);
   renderBeacons();
-  render();
-  if (/^#(stop|fav)-/.test(location.hash)) handleHash();
+  // Fresh stop data must not wipe out what someone is typing or the place they have scrolled to.
+  if (S.view === 'home' && !S.query && document.activeElement?.id !== 'q') renderDynamic(true);
+  else if (S.view === 'stop' || S.view === 'line') render();
 }
 
 function parseVehicle(id, v) {
@@ -139,14 +158,17 @@ function parseVehicle(id, v) {
   };
 }
 
+let vmBusy = false;
 async function refreshVehicles() {
+  if (vmBusy) return;
+  vmBusy = true;
   try {
     const d = await getJSON('/siri/vm');
     if (d.servertime) { const o = d.servertime - Date.now() / 1000; S.offset = Math.abs(o) > 3 ? o : 0; }
     const raw = d.result && !Array.isArray(d.result.vehicles) ? d.result.vehicles : {};
     const fresh = new Map();
     for (const [id, v] of Object.entries(raw)) {
-      try { const p = parseVehicle(id, v); if (p.pos) fresh.set(id, p); } catch {}
+      try { const p = parseVehicle(id, v); if (p.pos && !(p.rec && now() - p.rec > STALE)) fresh.set(id, p); } catch {}
     }
     for (const [id, v] of fresh) track(v);
     S.vehicles = fresh;
@@ -155,7 +177,7 @@ async function refreshVehicles() {
     followFocus();
     detectOnboard();
     renderDynamic();
-  } catch { S.online = false; }
+  } catch { S.online = false; } finally { vmBusy = false; }
 }
 
 function track(v) {
@@ -185,9 +207,37 @@ async function departures(code, maxAge = 12) {
       delay: typeof r.delay === 'number' ? r.delay : (r.expecteddeparturetime || 0) - (r.aimeddeparturetime || 0)
     })).filter(x => x.exp).sort((a, b) => a.exp - b.exp);
     S.dep.set(code, { t: Date.now(), list });
+    if (list.length < 4 || S.favs.some(f => f.stop === code && !list.some(v => favHit(f, v)))) loadNext(code);
     return list;
   } catch { return c?.list || []; }
 }
+
+const sameDest = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+const favHit = (f, v) => lineKey(v.line) === lineKey(f.line) && (!f.head || sameDest(v.dest, f.head));
+// The live feed only covers the next hour or so. For nights and rare lines, ask the timetable when each line leaves next.
+S.next = new Map();
+async function loadNext(code) {
+  const c = S.next.get(code);
+  if (c && Date.now() - c.t < (c.list.some(x => x.t < now()) ? 60000 : 10 * 60000)) return c.list;
+  if (c?.busy || !hasRouting()) return c?.list || [];
+  S.next.set(code, { t: Date.now(), list: c?.list || [], busy: true });
+  let list = c?.list || [], failed = false;
+  try {
+    const d = S.dtKey ? await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: NEXT_Q, variables: { id: 'FOLI:' + code } }) : await dtFetch(PROXY, { op: 'next', stop: code });
+    const best = new Map();
+    for (const p of d.data?.stop?.stoptimesForPatterns || []) {
+      const x = p.stoptimes?.[0], line = p.pattern?.route?.shortName; if (!x || !line) continue;
+      const it = { line, dest: x.headsign || p.pattern.headsign || '', t: x.serviceDay + x.scheduledDeparture }, k = lineKey(line) + '|' + it.dest.toLowerCase();
+      if (!best.has(k) || best.get(k).t > it.t) best.set(k, it);
+    }
+    list = [...best.values()].sort((a, b) => a.t - b.t);
+  } catch { failed = true; }
+  S.next.set(code, { t: Date.now() - (failed ? 9.5 * 60000 : 0), list }); // after a failure, try again in half a minute
+  renderDynamic();
+  return list;
+}
+const nextList = code => (S.next.get(code)?.list || []).filter(x => x.t > now() - 30);
+const nextWait = code => S.next.get(code)?.busy ? 'Haetaan seuraavaa lähtöä…' : 'Ei lähtöjä lähiaikoina.';
 
 async function shapeFor(trip) {
   if (!trip) return [];
@@ -222,7 +272,7 @@ async function fetchWalk(stop) {
   S.walkBusy.add(stop.code);
   try {
     const u = `https://routing.openstreetmap.de/routed-foot/route/v1/driving/${from[0].toFixed(6)},${from[1].toFixed(6)};${stop.pos[0]},${stop.pos[1]}?overview=full&geometries=geojson`;
-    const r = await fetch(u), d = await r.json(), rt = d.routes?.[0];
+    const r = await fetchT(u), d = r.json(), rt = d.routes?.[0];
     if (!rt) throw new Error('no route');
     S.walk.set(stop.code, { from, t: Date.now(), meters: rt.distance, sec: Math.max(rt.duration, rt.distance / WALK), routed: true, line: rt.geometry.coordinates });
   } catch {
@@ -270,7 +320,7 @@ let map;
 async function pickStyle() {
   for (const s of ['dark', 'fiord', 'liberty']) {
     const url = `https://tiles.openfreemap.org/styles/${s}`;
-    try { const r = await fetch(url); if (r.ok) return url; } catch {}
+    try { const r = await fetchT(url, {}, 8000); if (r.ok) return url; } catch {}
   }
   return 'https://tiles.openfreemap.org/styles/liberty';
 }
@@ -334,6 +384,8 @@ function decorateStyle() {
   applySat();
   applySun(map, S.weather);
   updateWalkLine();
+  if (S.route) setRoute(S.route.coords, S.route.color);
+  drawTrip();
 }
 
 function applySat() {
@@ -375,6 +427,7 @@ function busesFor3D() {
 }
 
 function setRoute(coords, color) {
+  S.route = { coords, color }; // kept, so a route chosen before the map is ready still gets drawn
   const src = map?.getSource('route'); if (!src) return;
   src.setData({ type: 'FeatureCollection', features: coords.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }] : [] });
   if (color) { map.setPaintProperty('route-glow', 'line-color', color); map.setPaintProperty('route-core', 'line-color', color); }
@@ -399,6 +452,7 @@ function styleMarker(id, el) {
   if (h != null) el.style.setProperty('--h', h.toFixed(1));
   el.classList.toggle('isLate', v.delay >= 180);
   const { sel, dim } = markerLook(v);
+  map?.triggerRepaint();
   el.classList.toggle('sel', sel);
   el.classList.toggle('mine', S.onboard === id);
   el.classList.toggle('dim', dim);
@@ -407,7 +461,8 @@ function styleMarker(id, el) {
 
 function syncMarkers() {
   if (!map) return;
-  const t = performance.now();
+  const t = performance.now(), bb = map.getBounds(), w = (bb.getEast() - bb.getWest()) * .2, n = (bb.getNorth() - bb.getSouth()) * .2;
+  const near = p => p[0] > bb.getWest() - w && p[0] < bb.getEast() + w && p[1] > bb.getSouth() - n && p[1] < bb.getNorth() + n;
   for (const [id, v] of S.vehicles) {
     let m = S.markers.get(id);
     if (!m) {
@@ -416,16 +471,21 @@ function syncMarkers() {
         .setLngLat(v.pos).addTo(map);
       m = { mk, el, cur: v.pos };
       S.markers.set(id, m);
-    } else {
-      S.anim.set(id, { from: m.cur, to: v.pos, t0: t, dur: 3600 });
+    } else if (dist(m.cur, v.pos) > .5) {
+      // Glide only the buses you can see; the rest just move. Saves a lot of battery.
+      if (near(m.cur) || near(v.pos)) S.anim.set(id, { from: m.cur, to: v.pos, t0: t, dur: 3600 });
+      else { S.anim.delete(id); m.cur = v.pos; m.mk.setLngLat(v.pos); }
     }
     styleMarker(id, m.el);
   }
   for (const [id, m] of S.markers) if (!S.vehicles.has(id)) { m.mk.remove(); S.markers.delete(id); S.anim.delete(id); }
-  if (!animating) { animating = true; requestAnimationFrame(animate); }
+  if (!animating && S.anim.size) { animating = true; requestAnimationFrame(animate); }
 }
-let animating = false;
+let animating = false, lastFrame = 0;
 function animate(t) {
+  // 30 frames a second is smooth enough for a slow glide; full speed only while the camera rides along.
+  if (t - lastFrame < 30 && !(S.focus?.type === 'vehicle' && S.follow)) { requestAnimationFrame(animate); return; }
+  lastFrame = t;
   for (const [id, a] of S.anim) {
     const m = S.markers.get(id); if (!m) { S.anim.delete(id); continue; }
     const k = clamp((t - a.t0) / a.dur, 0, 1), e = k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
@@ -474,7 +534,8 @@ function followFocus(first) {
 // ---------- GPS ----------
 function startGPS() {
   if (!navigator.geolocation) return;
-  navigator.geolocation.watchPosition(p => {
+  if (S.watch != null) navigator.geolocation.clearWatch(S.watch);
+  S.watch = navigator.geolocation.watchPosition(p => {
     if (p.coords.accuracy > 200) return;
     const first = !S.me;
     S.me = [p.coords.longitude, p.coords.latitude];
@@ -486,16 +547,20 @@ function startGPS() {
     S.meSpeed = p.coords.speed != null && p.coords.speed >= 0 ? p.coords.speed
       : prev && tNow > prev.t ? dist(prev.p, S.me) / ((tNow - prev.t) / 1000) : 0;
     updateWalkLine();
-    if (!S.meMarker && map) {
-      const el = document.createElement('div'); el.className = 'me';
-      S.meMarker = new maplibregl.Marker({ element: el }).setLngLat(S.me).addTo(map);
-    } else S.meMarker?.setLngLat(S.me);
-    if (first && !S.focus && dist(S.me, TURKU) < 40000) {
-      map?.easeTo({ center: S.me, zoom: 15, pitch: 60, padding: sheetPadding(), duration: 1400 });
-    }
-    if (first) { if (S.view === 'home') render(); pollDepartures(); } else renderDynamic();
+    S.gpsDenied = false;
+    showMe(first);
+    if (first) { renderDynamic(true); pollDepartures(); loadLastBus(); } else renderDynamic();
   }, err => { if (err.code === 1) { S.gpsDenied = true; renderDynamic(); } },
   { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+
+function showMe(center) {
+  if (!map || !S.me) return;
+  if (!S.meMarker) {
+    const el = document.createElement('div'); el.className = 'me';
+    S.meMarker = new maplibregl.Marker({ element: el }).setLngLat(S.me).addTo(map);
+  } else S.meMarker.setLngLat(S.me);
+  if (center && !S.focus && S.view === 'home' && !S.lineFilter && dist(S.me, TURKU) < 40000) map.easeTo({ center: S.me, zoom: 15, pitch: 60, padding: sheetPadding(), duration: 1400 });
 }
 
 // ---------- bottom sheet ----------
@@ -565,7 +630,7 @@ function selectStop(code) {
   for (const [vid, m] of S.markers) styleMarker(vid, m.el);
   renderBeacons(); render();
   map?.easeTo({ center: st.pos, zoom: Math.max(map.getZoom(), 16), pitch: 60, padding: sheetPadding(), duration: 1100 });
-  departures(code, 5).then(renderDynamic);
+  departures(code, 5).then(() => { renderDynamic(); return loadNext(code); }).then(() => renderDynamic());
 }
 function closeFocus() {
   S.focus = null; S.view = S.lineFilter ? 'line' : 'home'; setRoute([]);
@@ -605,7 +670,7 @@ function renderDynamic(force) {
 }
 
 function statusHTML() {
-  if (!S.lastUpdate) return '<i class="dot"></i>Yhdistetään…';
+  if (!S.lastUpdate && S.online) return '<i class="dot"></i>Yhdistetään…';
   if (!S.online) return '<i class="dot off"></i>Ei yhteyttä · yritetään uudelleen';
   const n = [...S.vehicles.values()].filter(v => v.monitored).length;
   const wx = S.weather ? ` · ${weatherLabel(S.weather)}` : '';
@@ -629,24 +694,21 @@ function homeDyn() {
   let h = '';
   if (S.lineFilter) h += `<div class="card chipbar" style="--tint:${lineColor(S.lineFilter)};margin-top:12px">${badge(S.lineFilter, 's')}
     <span class="grow small b">Kartalla vain linja ${esc(S.lineFilter)}</span><button class="ghost" data-act="clearfilter">Näytä kaikki</button></div>`;
-  const live = liveLines();
+  // Your own bus comes first: it is what you open the app for.
+  const head = S.onboard ? onboardCard() : lastBusCard();
+  let own = '', rest = '';
+  if (S.favs.length) {
+    const ranked = rankedFavs(), hero = heroFav(), hi = S.favs.indexOf(hero);
+    own = favCard(hero, hi);
+    rest = ranked.filter(x => x.i !== hi).map(x => favMini(x.f, x.i)).join('');
+  }
+  h = head + h + own;
   h += `<div class="card tap where" data-act="trip"><span class="ic">${ICON.search}</span><div class="grow"><div class="b">Minne olet menossa?</div>
     <div class="small muted">Bussi, vaihdot ja perilläoloaika</div></div><span class="chev">›</span></div>`;
   if (S.places.length) h += `<div class="chips" style="margin:-4px 0 6px">${S.places.slice(0, 6).map((p, i) => `<button class="chip pl" data-act="tplace" data-i="${i}">${ICON.star}<span>${esc(p.label || p.name)}</span></button>`).join('')}</div>`;
-  if (live.length) h += `<div class="sec">Linjat liikkeellä</div><div class="chips" style="margin-top:0;padding-bottom:4px">${live.map(([l, n]) =>
-    `<button class="chip" data-act="line" data-line="${esc(l)}">${badge(l, 's')}<span class="muted">${n}</span></button>`).join('')}</div>`;
-  if (S.onboard) h = onboardCard() + h;
-  else h = lastBusCard() + h;
-  if (!S.favs.length) {
-    h += '<div class="sec">Omat bussit</div>';
-    h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
+  if (rest) h += '<div class="sec">Muut omat bussit</div>' + rest;
+  if (!S.favs.length) h += `<div class="card tap empty" data-act="add"><div class="ic">★</div><div><div class="b">Lisää oma bussisi</div>
       <div class="small muted">Valitse pysäkki ja linja. Sovellus kertoo, milloin lähteä ja ehditkö kävellen.</div></div></div>`;
-  } else {
-    const ranked = rankedFavs(), hero = heroFav(), hi = S.favs.indexOf(hero);
-    h += `<div class="sec">${periodName()} · nyt</div>` + favCard(hero, hi);
-    const rest = ranked.filter(x => x.i !== hi);
-    if (rest.length) h += '<div class="sec">Muut omat bussit</div>' + rest.map(x => favMini(x.f, x.i)).join('');
-  }
   if (S.me) {
     h += '<div class="sec">Lähellä sinua</div>';
     const near = nearestStops(4);
@@ -654,6 +716,9 @@ function homeDyn() {
   } else if (S.gpsDenied) {
     h += `<div class="card small" style="--tint:var(--warn);margin-top:14px">Salli sijainti (Asetukset → Tietosuoja → Sijaintipalvelut → Safari), niin näet kävelyajan ja milloin lähteä.</div>`;
   }
+  const live = liveLines();
+  if (live.length) h += `<div class="sec">Linjat liikkeellä</div><div class="chips" style="margin-top:0;padding-bottom:4px">${live.map(([l, n]) =>
+    `<button class="chip" data-act="line" data-line="${esc(l)}">${badge(l, 's')}<span class="muted">${n}</span></button>`).join('')}</div>`;
   return h;
 }
 
@@ -667,7 +732,7 @@ function ring(progress, color, big, unit) {
 function favCard(f, idx) {
   const dep = S.dep.get(f.stop)?.list;
   const stop = S.stops.get(f.stop), w = walkTo(stop), t = now();
-  const visits = (dep || []).filter(v => lineKey(v.line) === lineKey(f.line) && (!f.head || v.dest === f.head) && v.exp - t > -60).slice(0, 4);
+  const visits = (dep || []).filter(v => favHit(f, v) && v.exp - t > -60).slice(0, 4);
   const plans = visits.map(v => plan(v, w, f.buffer ?? 1));
   const p = plans.find(x => x.pace !== 'missed' && x.until > -30);
   const missed = plans[0]?.pace === 'missed' ? plans[0] : null;
@@ -680,7 +745,11 @@ function favCard(f, idx) {
         : `<button class="cbtn" data-act="delfav" data-i="${idx}" aria-label="Poista suosikki">${ICON.close}</button>`}</div>`;
   h += alertsHTML(alertsFor(f.line, [{ code: f.stop, name: f.name }]));
   if (!p) {
-    h += `<div class="small muted" style="margin-top:12px">${dep ? 'Ei lähtöjä seuraavan tunnin aikana.' : 'Haetaan lähtöjä…'}</div></div>`;
+    const nx = dep && nextList(f.stop).find(x => favHit(f, x));
+    h += nx ? `<div class="main" style="margin-bottom:2px"><div class="grow"><div class="small muted">Seuraava lähtö</div>
+        <div class="b" style="font-size:22px">${fmtWhen(nx.t)}</div>${w ? `<div class="small muted">Lähde klo ${fmtClock(nx.t - w.seconds - (f.buffer ?? 1) * 60)} · ${fmtDur(w.seconds)} kävelyä</div>` : ''}</div>
+        <div class="b num muted">${fmtDur(nx.t - t)}</div></div></div>`
+      : `<div class="small muted" style="margin-top:12px">${dep ? nextWait(f.stop) : 'Haetaan lähtöjä…'}</div></div>`;
     return h;
   }
   let big, unit = 'min', cap;
@@ -707,9 +776,13 @@ function nearCard(st) {
     <div class="row"><div class="grow"><div class="b">${esc(st.name)}</div>
     ${w ? `<div class="tiny muted">${fmtDur(w.seconds)} kävelyä · ${fmtDist(w.meters)}</div>` : ''}</div><span class="chev">›</span></div>
     <div class="chips">${list ? (up.length ? up.map(v => `<span class="chip">${badge(v.line, 's')}<span style="color:${v.delay >= 120 ? 'var(--hot)' : '#fff'}">${fmtDur(v.exp - t)}</span></span>`).join('')
-      : '<span class="tiny muted">Ei lähtöjä lähiaikoina</span>') : '<span class="tiny muted">Haetaan…</span>'}</div></div>`;
+      : nearNext(st.code)) : '<span class="tiny muted">Haetaan…</span>'}</div></div>`;
 }
 
+function nearNext(code) {
+  const n = nextList(code).slice(0, 3);
+  return n.length ? n.map(x => `<span class="chip">${badge(x.line, 's')}<span class="muted">${fmtWhen(x.t).replace('klo ', '')}</span></span>`).join('') : `<span class="tiny muted">${nextWait(code)}</span>`;
+}
 function searchHTML(q) {
   const ql = q.toLowerCase();
   const lines = [...S.routes.values()].filter(r => r.line.toLowerCase().startsWith(ql) || r.name.toLowerCase().includes(ql))
@@ -803,7 +876,13 @@ function stopDyn() {
   const code = S.focus?.id, list = S.dep.get(code)?.list, st = S.stops.get(code), w = walkTo(st), t = now();
   if (!list) return '<div class="small muted">Haetaan lähtöjä…</div>';
   const up = list.filter(v => v.exp - t > -30).slice(0, 20);
-  if (!up.length) return '<div class="small muted">Ei lähtöjä seuraavan tunnin aikana.</div>';
+  // Lines without a live departure right now: when they leave next, by the timetable.
+  const later = nextList(code).filter(x => !up.some(v => lineKey(v.line) === lineKey(x.line) && sameDest(v.dest, x.dest))).slice(0, 12);
+  const laterHTML = later.length ? `<div class="sec">${up.length ? 'Muut linjat, seuraava lähtö' : 'Seuraavat lähdöt'}</div>` + later.map(x => `<div class="dep">${badge(x.line)}
+    <div class="grow"><div class="b" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.dest)}</div><div class="meta">Aikataulu</div></div>
+    <div class="b num small">${fmtWhen(x.t)}</div>
+    <button class="star ${findFav(x.line, code, x.dest) ? 'on' : ''}" data-act="star" data-line="${esc(x.line)}" data-dest="${esc(x.dest)}" aria-label="Suosikki">${ICON.star}</button></div>`).join('') : '';
+  if (!up.length) return laterHTML || `<div class="small muted">${nextWait(code)}</div>`;
   return up.map(v => {
     const p = plan(v, w, 1), fav = !!findFav(v.line, code, v.dest), live = v.veh && S.vehicles.has(v.veh);
     return `<div class="dep" ${live ? `data-act="veh" data-id="${esc(v.veh)}" style="cursor:pointer"` : ''}>${badge(v.line)}
@@ -812,7 +891,7 @@ function stopDyn() {
       ${live ? ICON.live : ''}${p.pace ? `<b style="color:${PACE[p.pace].c}">${PACE[p.pace].t}</b>` : ''}</div></div>
       <div class="mins" style="color:${p.until < 120 ? 'var(--accent)' : '#fff'}">${p.until < 60 ? 'Nyt' : mins(p.until) + ' min'}</div>
       <button class="star ${fav ? 'on' : ''}" data-act="star" data-line="${esc(v.line)}" data-dest="${esc(v.dest)}" aria-label="Suosikki">${ICON.star}</button></div>`;
-  }).join('');
+  }).join('') + laterHTML;
 }
 
 // Line view: every bus on one line, and its stops nearest to you
@@ -843,7 +922,7 @@ function lineDyn() {
     .map(v => [v, S.me ? dist(S.me, v.pos) : 0]).sort((a, b) => a[1] - b[1]);
   let h = `<div class="sec">${buses.length ? `${buses.length} bussia liikkeellä` : 'Ei busseja liikkeellä juuri nyt'}</div>`;
   h += buses.map(([v, d]) => `<div class="li" data-act="veh" data-id="${esc(v.id)}">${badge(v.line, 's')}
-    <div class="grow"><div class="b small">→ ${esc(v.dest)}</div><div class="tiny muted">${v.nextName ? (v.atStop ? 'Pysäkillä ' : 'Seuraavaksi ') + esc(v.nextName) : ''}${S.me ? ' · ' + fmtDist(d) + ' sinusta' : ''}</div></div>
+    <div class="grow"><div class="b small">→ ${esc(v.dest)}</div><div class="tiny muted">${v.nextName ? (v.atStop ? 'Pysäkillä ' : 'Seuraavaksi ') + esc(v.nextName) : ''}${S.me ? ' · ' + fmtDist(d) : ''}</div></div>
     <span class="pill" style="--pc:${delayColor(v.delay)}"><i></i>${Math.abs(v.delay) < 60 ? 'Ajoissa' : fmtDelayShort(v.delay)}</span><span class="chev">›</span></div>`).join('');
   // Stops this line serves, nearest to you first (from the live buses' upcoming stops).
   const codes = new Set();
@@ -878,10 +957,11 @@ async function renderAddLine() {
     <div class="sec">Linjat, jotka lähtevät tältä pysäkiltä</div><div id="lines"><div class="small muted">Haetaan linjoja…</div></div>
     <div class="sec">Puuttuuko linja?</div><div class="row"><label class="field grow" style="margin:0"><input id="ml" placeholder="Linjan numero, esim. 9A" autocapitalize="characters"></label>
     <button class="cbtn" data-act="manualline" style="width:48px;height:48px;border-radius:14px">›</button></div>
-    <div class="tiny muted" style="margin-top:8px">Lista perustuu seuraavan tunnin lähtöihin.</div>`;
-  const list = await departures(S.addStop, 30);
-  const seen = new Map();
-  for (const v of list) if (!S.addOnlyLine || lineKey(v.line) === lineKey(S.addOnlyLine)) seen.set(lineKey(v.line) + '|' + v.dest, { line: v.line, dest: v.dest });
+    <div class="tiny muted" style="margin-top:8px">Lista näyttää kolmen seuraavan päivän linjat.</div>`;
+  const stopCode = S.addStop, live = await departures(stopCode, 30), sched = await loadNext(stopCode);
+  if (S.view !== 'add2' || S.addStop !== stopCode) return;
+  const seen = new Map(), known = new Set(live.map(v => lineKey(v.line) + '|' + v.dest.trim().toLowerCase()));
+  for (const v of [...live, ...sched.filter(x => !known.has(lineKey(x.line) + '|' + x.dest.trim().toLowerCase()))]) if (!S.addOnlyLine || lineKey(v.line) === lineKey(S.addOnlyLine)) seen.set(lineKey(v.line) + '|' + v.dest, { line: v.line, dest: v.dest });
   const opts = [...seen.values()].sort((a, b) => a.line.localeCompare(b.line, 'fi', { numeric: true }) || a.dest.localeCompare(b.dest, 'fi'));
   const el = $('#lines'); if (!el) return;
   el.innerHTML = opts.length ? opts.map(o => `<div class="li" data-act="pickline" data-line="${esc(o.line)}" data-dest="${esc(o.dest)}">${badge(o.line)}
@@ -902,9 +982,8 @@ const WHEN = [['auto', 'Aina'], ['morning', 'Aamuisin'], ['evening', 'Iltaisin']
 const whenSeg = (cur, act, i = '') => WHEN.map(([k, t]) => `<button class="${cur === k ? 'on' : ''}" data-act="${act}" data-w="${k}" data-i="${i}">${t}</button>`).join('');
 
 // ---------- morning / evening: which favourite matters right now ----------
-function periodName() { const h = new Date().getHours(); return h < 5 ? 'Yö' : h < 11 ? 'Aamu' : h < 17 ? 'Päivä' : h < 22 ? 'Ilta' : 'Yö'; }
 function favPriority(f) {
-  const h = new Date().getHours(), w = f.when || 'auto';
+  const h = helHour(), w = f.when || 'auto';
   if (w === 'morning') return h >= 4 && h < 12 ? 2 : 0;
   if (w === 'evening') return h >= 12 || h < 4 ? 2 : 0;
   return 1;
@@ -921,13 +1000,15 @@ function heroFav() {
 }
 function favPlans(f) {
   const dep = S.dep.get(f.stop)?.list, w = walkTo(S.stops.get(f.stop)), t = now();
-  const plans = (dep || []).filter(v => lineKey(v.line) === lineKey(f.line) && (!f.head || v.dest === f.head) && v.exp - t > -60).slice(0, 4).map(v => plan(v, w, f.buffer ?? 1));
+  const plans = (dep || []).filter(v => favHit(f, v) && v.exp - t > -60).slice(0, 4).map(v => plan(v, w, f.buffer ?? 1));
   return { dep, w, plans, p: plans.find(x => x.pace !== 'missed' && x.until > -30) };
 }
 function favMini(f, idx) {
   const { dep, p } = favPlans(f);
   const pc = p?.pace ? PACE[p.pace].c : 'var(--muted)';
-  const right = !p ? `<span class="tiny muted">${dep ? 'Ei lähtöjä' : '…'}</span>`
+  const nx = !p && dep && nextList(f.stop).find(x => favHit(f, x));
+  const right = nx ? `<div style="text-align:right"><div class="b num small">${fmtWhen(nx.t)}</div><div class="tiny muted">seuraava</div></div>`
+    : !p ? `<span class="tiny muted">${dep ? 'Ei lähtöjä' : '…'}</span>`
     : `<div style="text-align:right"><div class="b num" style="color:${pc}">${p.pace === 'relaxed' ? 'Lähde ' + mins(p.untilLeave) + ' min' : p.pace ? PACE[p.pace].t : mins(p.until) + ' min'}</div>
        <div class="tiny muted">Bussi ${fmtClock(p.visit.exp)}${Math.abs(p.visit.delay) >= 60 ? ' · ' + fmtDelayShort(p.visit.delay) : ''}</div></div>`;
   return `<div class="card tap row mini" style="--tint:${pc}" data-act="hero" data-i="${idx}">${badge(f.line)}
@@ -1014,7 +1095,7 @@ async function shareTrip(id) {
   try { await navigator.clipboard.writeText(text + ' ' + url); toast('Linkki kopioitu'); } catch { toast(url); }
 }
 function handleHash() {
-  const h = decodeURIComponent(location.hash.slice(1));
+  let h; try { h = decodeURIComponent(location.hash.slice(1)); } catch { return; }
   if (!h) return;
   const i = h.indexOf('-'), kind = i < 0 ? h : h.slice(0, i), val = i < 0 ? '' : h.slice(i + 1);
   if (kind === 'bus') {
@@ -1050,17 +1131,19 @@ function renderSettings() {
       <div class="tiny muted" style="margin-top:8px">iPhone ei salli verkkosovelluksille omia widgettejä, joten Pikakomennot-widget on lähin vaihtoehto. Linkit avautuvat Safarissa.</div>
     </div>
     <div class="sec">Reittihaku</div>
-    <div class="card small" style="line-height:1.5">Digitransit-avain ${S.dtKey ? '<b style="color:var(--good)">tallennettu</b>' : '<b style="color:var(--warn)">puuttuu</b>'}
+    <div class="card small" style="line-height:1.5">${S.dtKey ? 'Käytössä oma Digitransit-avaimesi.' : '<b style="color:var(--good)">Toimii valmiiksi.</b> Oma Digitransit-avain ei ole pakollinen.'}
       <label class="field" style="margin-top:8px"><input id="dtk" placeholder="${S.dtKey ? 'Vaihda avain' : 'Liitä avain tähän'}" autocomplete="off"></label>
       <button class="follow" data-act="savekey"><span class="grow">Tallenna avain</span><span>›</span></button>
       <div class="tiny muted" style="margin-top:6px">Ilmainen avain: portal-api.digitransit.fi. Avain tallentuu vain tähän puhelimeen.</div></div>
     <div class="sec">Tiedot</div>
-    <div class="tiny muted" style="line-height:1.6">Bussit: Fölin avoin data. Kartta: OpenFreeMap / © OpenStreetMap. Kävelyreitit: OSRM (routing.openstreetmap.de). Sää: Open-Meteo. Reittihaku: Digitransit (Waltti).</div>`;
+    <div class="tiny muted" style="line-height:1.6">Bussit: Fölin avoin data. Kartta: OpenFreeMap / © OpenStreetMap. Kävelyreitit: OSRM (routing.openstreetmap.de). Sää: Open-Meteo. Reittihaku ja aikataulut: Digitransit (Waltti). Ilmakuvat: Maanmittauslaitos.</div>`;
 }
 
 
 // ---------- trip planner: "where are you going?" (Digitransit, Waltti region = Föli) ----------
 const DT = 'https://api.digitransit.fi';
+const NEXT_Q = `query($id: String!) { stop(id: $id) { stoptimesForPatterns(numberOfDepartures: 1, timeRange: 259200, omitNonPickups: true) {
+  pattern { headsign route { shortName } } stoptimes { serviceDay scheduledDeparture headsign } } } }`;
 S.trip = { q: '', sugg: [], dest: null, plans: null, busy: false, sel: null, err: null, at: 0, mode: 'now', t: null, wx: null };
 S.places = store.get('kulku.places', []);
 S.dtKey = store.get('kulku.dtkey', '');
@@ -1084,9 +1167,9 @@ const hasRouting = () => !!S.dtKey || !!PROXY;
 async function dtFetch(url, body) {
   if (!hasRouting()) throw new Error('nokey');
   let r;
-  if (S.dtKey) r = await fetch(url, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': S.dtKey }, body: JSON.stringify(body) }
+  if (S.dtKey) r = await fetchT(url, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': S.dtKey }, body: JSON.stringify(body) }
     : { headers: { 'digitransit-subscription-key': S.dtKey } });
-  else r = await fetch(body ? PROXY : PROXY + '?' + url.split('?')[1], body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+  else r = await fetchT(body ? PROXY : PROXY + '?' + url.split('?')[1], body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}, 20000);
   if (r.status === 401 || r.status === 403) throw new Error('badkey');
   if (!r.ok) throw new Error('http ' + r.status);
   return r.json();
@@ -1096,7 +1179,7 @@ async function geocode(q) {
   const my = ++geoT;
   // Föli stops match at once from the local list; addresses and places come from Digitransit.
   const stops = searchStops(q, 4).map(s => ({ name: s.name, sub: 'Pysäkki ' + s.code, pos: s.pos, kind: 'stop' }));
-  S.trip.sugg = stops; renderDynamic(true);
+  S.trip.sugg = stops; S.trip.none = false; S.trip.err = null; renderDynamic(true);
   if (!hasRouting() || q.length < 2) return;
   const f = S.me || TURKU;
   try {
@@ -1105,8 +1188,8 @@ async function geocode(q) {
       + `&boundary.rect.min_lat=60.2&boundary.rect.max_lat=60.75&boundary.rect.min_lon=21.6&boundary.rect.max_lon=22.9&layers=address,venue,street,neighbourhood,locality`);
     if (my !== geoT) return;
     const places = (d.features || []).map(x => ({ name: x.properties.name, sub: [x.properties.neighbourhood, x.properties.locality].filter(Boolean).join(', '), pos: x.geometry.coordinates, kind: x.properties.layer }));
-    S.trip.sugg = [...places.slice(0, 6), ...stops].slice(0, 9); S.trip.err = null;
-  } catch (e) { S.trip.err = e.message; }
+    S.trip.sugg = [...places.slice(0, 6), ...stops].slice(0, 9); S.trip.none = !S.trip.sugg.length;
+  } catch (e) { if (my !== geoT) return; S.trip.err = e.message; }
   renderDynamic(true);
 }
 function decodePoly(s) {
@@ -1123,16 +1206,27 @@ function decodePoly(s) {
   return out;
 }
 const legT = (x) => (x?.estimated?.time ? Date.parse(x.estimated.time) : Date.parse(x?.scheduledTime)) / 1000;
-async function planTrip(dest) {
-  S.trip.dest = dest; S.trip.busy = true; S.trip.err = null; S.trip.sel = null; S.trip.plans = null;
-  render();
+let tripSeq = 0;
+const tripKey = p => p.legs.map(l => l.trip || l.mode).join('|');
+// quiet: a background refresh that keeps the current list, the open route and the scroll position.
+async function planTrip(dest, quiet) {
+  const my = ++tripSeq, open = () => quiet && S.trip.sel != null ? S.trip.plans?.[S.trip.sel] : null;
+  S.trip.at = Date.now();
+  if (!quiet) { Object.assign(S.trip, { dest, busy: true, err: null, sel: null, plans: null }); render(); }
   const o = S.me || TURKU;
   try {
-    const d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: PLAN_Q, variables: {
+    const variables = {
       o: { location: { coordinate: { latitude: o[1], longitude: o[0] } }, label: S.me ? 'Sijaintisi' : 'Turun keskusta' },
-      d: { location: { coordinate: { latitude: dest.pos[1], longitude: dest.pos[0] } }, label: dest.name },
-      dt: tripDateTime() } });
+      d: { location: { coordinate: { latitude: dest.pos[1], longitude: dest.pos[0] } }, label: dest.name }, dt: tripDateTime() };
+    let d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: PLAN_Q, variables });
+    // The normal search looks only an hour or two ahead. At night, look further for the first (or last) bus.
+    if (my === tripSeq && !(d.data?.planConnection?.edges || []).some(e => e.node.legs.some(l => l.mode !== 'WALK'))) {
+      const far = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: PLAN_Q.replace('first: 5)', 'first: 5, searchWindow: "PT9H")'), variables });
+      if (far.data?.planConnection?.edges?.length) d = far;
+    }
+    if (my !== tripSeq) return; // a newer search is already running
     if (d.errors?.length) throw new Error(d.errors[0].message);
+    const mine = open();
     S.trip.plans = (d.data?.planConnection?.edges || []).map(e => e.node).map(n => ({
       start: Date.parse(n.start) / 1000, end: Date.parse(n.end) / 1000, dur: n.duration, walk: n.walkDistance,
       legs: n.legs.map(l => ({ mode: l.mode, dur: l.duration, dist: l.distance, head: l.headsign || '', live: l.realtimeState === 'UPDATED',
@@ -1140,11 +1234,16 @@ async function planTrip(dest) {
         line: l.route?.shortName || '', color: l.route?.color ? '#' + l.route.color : null, trip: l.trip?.gtfsId || null, geom: l.legGeometry?.points ? decodePoly(l.legGeometry.points) : [] }))
     }));
     S.trip.plans.sort((a, b) => a.start - b.start);
-    S.trip.at = Date.now();
-  } catch (e) { S.trip.err = e.message; }
-  loadTripWeather();
+    S.trip.err = null;
+    if (mine) { // the route you are following stays open even after it has left
+      let i = S.trip.plans.findIndex(p => tripKey(p) === tripKey(mine));
+      if (i < 0 && mine.end > now()) { S.trip.plans.unshift(mine); i = 0; }
+      S.trip.sel = i < 0 ? null : i;
+    }
+  } catch (e) { if (my !== tripSeq) return; if (!quiet) S.trip.err = e.message; }
+  if (!quiet) loadTripWeather();
   S.trip.busy = false;
-  if (S.view === 'trip') render();
+  if (S.view === 'trip') { renderDynamic(true); drawTrip(quiet); }
 }
 const rides = p => p.legs.filter(l => l.mode !== 'WALK');
 function legChain(p) {
@@ -1159,7 +1258,7 @@ function tripCard(p, i) {
   const pc = lv > 60 ? 'var(--good)' : lv > -60 ? 'var(--accent)' : 'var(--muted)';
   return `<div class="card tap trip ${S.trip.sel === i ? 'on' : ''}" data-act="tsel" data-i="${i}" style="--tint:${pc}">
     <div class="row"><div class="grow"><div class="b" style="font-size:19px">${fmtClock(p.start)} – ${fmtClock(p.end)}</div>
-      <div class="small muted">${fmtDur(p.dur)} · ${tr ? tr + (tr === 1 ? ' vaihto' : ' vaihtoa') : r.length ? 'suora' : 'kävellen'} · ${fmtDist(p.walk)} kävelyä</div></div>
+      <div class="small muted">${fmtDur(p.dur)} · ${tr ? tr + (tr === 1 ? ' vaihto' : ' vaihtoa') : r.length ? 'suora' : 'kävellen'} </div></div>
       <div style="text-align:right"><div class="b" style="color:${pc}">${leave}</div>
       ${first ? `<div class="tiny muted">Bussi ${esc(first.line)} klo ${fmtClock(first.start)}${first.live ? ' ' + ICON.live : ''}</div>` : ''}</div></div>
     <div class="chain">${legChain(p)}</div></div>`;
@@ -1186,13 +1285,13 @@ function tripSteps(p) {
   return h + `<div class="tstep" style="--c:var(--good)"><div class="ti">${ICON.star}</div><div class="grow"><div class="b small">Perillä: ${esc(S.trip.dest?.name || '')}</div>
     <div class="tiny muted">klo ${fmtClock(p.end)}</div></div></div></div>`;
 }
-function drawTrip() {
+function drawTrip(keepCamera) {
   const src = map?.getSource('trip'); if (!src) return;
   const p = S.view === 'trip' && S.trip.sel != null ? S.trip.plans?.[S.trip.sel] : null;
   src.setData({ type: 'FeatureCollection', features: p ? p.legs.filter(l => l.geom.length > 1).map(l => ({ type: 'Feature',
     properties: { walk: l.mode === 'WALK', c: l.mode === 'WALK' ? '#ffffff' : (l.color ? vivid(l.color.slice(1)) : lineColor(l.line)) },
     geometry: { type: 'LineString', coordinates: l.geom } })) : [] });
-  if (p) {
+  if (p && !keepCamera) {
     const pts = p.legs.flatMap(l => l.geom);
     if (pts.length) {
       const b = pts.reduce((bb, q) => bb.extend(q), new maplibregl.LngLatBounds(pts[0], pts[0]));
@@ -1205,7 +1304,7 @@ function renderTrip() {
   body.innerHTML = `<div class="hdr"><button class="ghost" data-act="home">‹ Takaisin</button><div class="t b" style="text-align:center">Minne?</div><span style="width:60px"></span></div>
     <label class="search">${ICON.search}<input id="tq" type="search" placeholder="Osoite, paikka tai pysäkki" autocomplete="off" value="${esc(T.dest && !T.q ? T.dest.name : T.q)}"></label>
     <div class="seg" id="tmode">${[['now', 'Lähde nyt'], ['dep', 'Lähtö klo'], ['arr', 'Perillä klo']].map(([m, n]) => `<button data-m="${m}" class="${T.mode === m ? 'on' : ''}">${n}</button>`).join('')}</div>
-    <label class="field when" id="twrap" ${T.mode === 'now' ? 'hidden' : ''}><input id="twt" type="datetime-local" value="${localInput(T.t || defaultTripTime())}"></label>
+    <label class="field when" id="twrap" ${T.mode === 'now' ? 'hidden' : ''}><input id="twt" type="datetime-local" value="${helInput(T.t || defaultTripTime())}"></label>
     <div id="tDyn">${tripDyn()}</div>`;
   $('#tmode').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -1214,9 +1313,9 @@ function renderTrip() {
     $('#twrap').hidden = T.mode === 'now';
     if (T.dest) planTrip(T.dest);
   });
-  $('#twt').addEventListener('change', e => { const v = Date.parse(e.target.value); if (isFinite(v)) { T.t = v / 1000; if (T.mode !== 'now' && T.dest) planTrip(T.dest); } });
+  $('#twt').addEventListener('change', e => { const v = helParse(e.target.value); if (isFinite(v)) { T.t = v; if (T.mode !== 'now' && T.dest) planTrip(T.dest); } });
   const inp = $('#tq');
-  inp.addEventListener('input', e => { T.q = e.target.value.trim(); T.dest = null; T.plans = null; T.sel = null; drawTrip(); clearTimeout(geocode.h);
+  inp.addEventListener('input', e => { T.q = e.target.value.trim(); T.dest = null; T.plans = null; T.sel = null; T.busy = false; tripSeq++; drawTrip(); clearTimeout(geocode.h);
     if (!T.q) { T.sugg = []; renderDynamic(true); } else geocode.h = setTimeout(() => geocode(T.q), 180); });
   if (!T.dest && !T.plans) setTimeout(() => inp.focus(), 350);
   drawTrip();
@@ -1234,14 +1333,16 @@ function tripDyn() {
       <button class="ghost" data-act="tdelplace" data-i="${i}" style="color:var(--muted)">Poista</button></div>`).join('');
     if (T.q) h += T.sugg.length ? '<div class="sec">Tulokset</div>' + T.sugg.map((s, i) => `<div class="li" data-act="tpick" data-i="${i}"><span class="ico">${s.kind === 'stop' ? ICON.bus : ICON.star}</span>
       <div class="grow"><div class="b small">${esc(s.name)}</div><div class="tiny muted">${esc(s.sub || '')}</div></div><span class="chev">›</span></div>`).join('')
-      : `<div class="small muted" style="margin-top:14px">${T.err === 'badkey' ? 'Avain ei kelpaa. Tarkista se asetuksista.' : 'Haetaan…'}</div>`;
+      : `<div class="small muted" style="margin-top:14px">${T.err === 'badkey' ? 'Avain ei kelpaa. Tarkista se asetuksista.' : T.err ? 'Haku ei onnistu juuri nyt. Tarkista yhteys.' : T.none ? 'Ei tuloksia.' : 'Haetaan…'}</div>`;
     if (!T.q && !S.places.length) h += '<div class="small muted" style="margin-top:14px">Kirjoita osoite, paikka tai pysäkki. Sovellus etsii bussit, vaihdot ja perilläoloajan.</div>';
-    if (!T.q && !homePlace()) h += '<div class="tiny muted" style="margin-top:12px">Vinkki: hae kotiosoitteesi ja tallenna se nimellä <b>Koti</b>. Silloin näet illalla, milloin viimeinen bussi kotiin lähtee.</div>';
+    if (!T.q && !homePlace()) h += '<div class="tiny muted" style="margin-top:12px">Vinkki: hae kotiosoitteesi ja napauta <b>Koti</b>. Silloin näet illalla, milloin viimeinen bussi kotiin lähtee.</div>';
     return h;
   }
   const saved = S.places.some(p => p.name === T.dest.name && Math.abs(p.pos[0] - T.dest.pos[0]) < 1e-4);
   h += `<div class="row" style="margin-top:12px;gap:8px"><div class="grow small muted">${S.me ? 'Sijainnistasi' : 'Turun keskustasta (sijainti ei käytössä)'}</div>
-    ${saved ? '' : `<button class="ghost" data-act="tsave">☆ Tallenna paikka</button>`}<button class="ghost" data-act="treplan">Päivitä</button></div>`;
+    <button class="ghost" data-act="treplan">Päivitä</button></div>`;
+  if (!saved) h += `<div class="chips"><span class="tiny muted" style="align-self:center;flex:none">Tallenna:</span>${[homePlace() ? null : 'Koti', S.places.some(p => p.label === 'Työ') ? null : 'Työ'].filter(Boolean)
+    .map(l => `<button class="chip pl" data-act="tsave" data-l="${l}">${ICON.star}<span>${l}</span></button>`).join('')}<button class="chip pl" data-act="tsave" data-l="">${ICON.star}<span>Muu paikka</span></button></div>`;
   if (T.busy) return h + '<div class="small muted" style="margin-top:14px">Etsitään reittejä…</div>';
   if (T.err) return h + `<div class="card small" style="--tint:var(--bad);margin-top:12px">${T.err === 'badkey' ? 'Digitransit-avain ei kelpaa. Tarkista se asetuksista.' : 'Reittiä ei saatu haettua. Yritä uudelleen.'}</div>`;
   if (!T.plans?.length) return h + '<div class="small muted" style="margin-top:14px">Reittejä ei löytynyt.</div>';
@@ -1252,16 +1353,12 @@ function tripDyn() {
 
 // ---------- trips at a chosen time ----------
 const fmtWhen = t => {
-  const d = new Date(t * 1000), today = new Date(now() * 1000);
-  const day = d.toLocaleDateString('fi-FI', { timeZone: 'Europe/Helsinki' }) === today.toLocaleDateString('fi-FI', { timeZone: 'Europe/Helsinki' }) ? ''
-    : d.toLocaleDateString('fi-FI', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'Europe/Helsinki' }) + ' ';
-  return day + 'klo ' + fmtClock(t);
+  const day = x => helInput(x).slice(0, 10), d = day(t);
+  const pre = d === day(now()) ? '' : d === day(now() + 86400) ? 'huomenna '
+    : new Date(t * 1000).toLocaleDateString('fi-FI', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'Europe/Helsinki' }) + ' ';
+  return pre + 'klo ' + fmtClock(t);
 };
 const defaultTripTime = () => Math.ceil((now() + 3600) / 900) * 900;
-function localInput(t) {
-  const d = new Date(t * 1000), z = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
-}
 function tripDateTime() {
   const T = S.trip, iso = t => new Date(t * 1000).toISOString();
   if (T.mode === 'arr' && T.t) return { latestArrival: iso(T.t) };
@@ -1272,11 +1369,10 @@ function tripDateTime() {
 async function loadTripWeather() {
   const T = S.trip; T.wx = null;
   if (T.mode === 'now' || !T.t || T.t - now() > 15 * 86400 || T.t < now()) return;
-  const d = new Date(T.t * 1000), z = n => String(n).padStart(2, '0');
-  const hr = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:00`;
+  const hr = helInput(T.t).slice(0, 13) + ':00', want = T.t;
   try {
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=60.4518&longitude=22.2666&hourly=temperature_2m,precipitation,snowfall,weather_code,wind_speed_10m&timezone=Europe%2FHelsinki&wind_speed_unit=ms&start_hour=${hr}&end_hour=${hr}`);
-    const h = (await r.json()).hourly; if (!h?.time?.length) return;
+    const h = (await r.json()).hourly; if (!h?.time?.length || T.t !== want) return;
     T.wx = { temp: h.temperature_2m[0], rain: h.precipitation[0], snow: h.snowfall[0], code: h.weather_code[0], wind: h.wind_speed_10m[0] };
     renderDynamic(true);
   } catch {}
@@ -1332,17 +1428,17 @@ function alertsHTML(list) {
 // ---------- last bus home (evenings) ----------
 S.lastBus = null;
 const homePlace = () => S.places.find(p => /^koti$/i.test((p.label || '').trim())) || S.places.find(p => /koti/i.test(p.label || ''));
-function eveningNow() { const h = +new Date(now() * 1000).toLocaleString('fi-FI', { hour: 'numeric', hour12: false, timeZone: 'Europe/Helsinki' }); return h >= 19 || h < 4; }
+function eveningNow() { const h = helHour(); return h >= 19 || h < 4; }
 async function loadLastBus() {
   const home = homePlace();
   if (!home || !S.me || !hasRouting() || !eveningNow() || dist(S.me, home.pos) < 600) { S.lastBus = null; return; }
   const L = S.lastBus;
-  if (L && Date.now() - L.at < 10 * 60000 && dist(L.from, S.me) < 300) return;
+  if (L && L.home === home && Date.now() - L.at < 10 * 60000 && dist(L.from, S.me) < 300 && !(L.plan && L.plan.start < now() - 60)) return;
   // Latest arrival home before 4 am: the last departure is the latest itinerary that still starts after now.
-  const d0 = new Date(now() * 1000), hel = +d0.toLocaleString('fi-FI', { hour: 'numeric', hour12: false, timeZone: 'Europe/Helsinki' });
+  const d0 = new Date(now() * 1000), hel = helHour();
   const limit = new Date(d0.getTime() + ((hel < 4 ? 4 - hel : 28 - hel) * 3600 - d0.getMinutes() * 60 - d0.getSeconds()) * 1000);
   try {
-    const q = PLAN_Q.replace('first: 5)', 'first: 5, modes: { transitOnly: true })');
+    const q = PLAN_Q.replace('first: 5)', 'first: 5, modes: { transitOnly: true }, searchWindow: "PT9H")');
     const d = await dtFetch(`${DT}/routing/v2/waltti/gtfs/v1`, { query: q, variables: {
       o: { location: { coordinate: { latitude: S.me[1], longitude: S.me[0] } }, label: 'Sijaintisi' },
       d: { location: { coordinate: { latitude: home.pos[1], longitude: home.pos[0] } }, label: home.label || home.name },
@@ -1356,7 +1452,7 @@ async function loadLastBus() {
 }
 function lastBusCard() {
   const L = S.lastBus; if (!L?.plan || !eveningNow()) return '';
-  const p = L.plan, left = p.start - now(); if (left < -60) return '';
+  const p = L.plan, left = p.start - now(); if (left < -60 || left > 4 * 3600) return '';
   const urgent = left < 15 * 60, pc = urgent ? 'var(--bad)' : 'var(--accent)';
   const ride = p.legs.find(l => l.mode !== 'WALK');
   return `<div class="card tap lastbus" style="--tint:${pc}" data-act="tplace" data-i="${S.places.indexOf(L.home)}">
@@ -1374,8 +1470,8 @@ body.addEventListener('click', e => {
   else if (a === 'trip') { S.focus = null; S.lineFilter = null; S.trip.q = ''; S.trip.dest = null; S.trip.plans = null; S.trip.sel = null; S.view = 'trip'; setSnap(2); render(); }
   else if (a === 'tpick') { const s = S.trip.sugg[+el.dataset.i]; if (s) { S.trip.q = ''; planTrip(s); setSnap(2); } }
   else if (a === 'tplace') { const p = S.places[+el.dataset.i]; if (p) { S.focus = null; S.view = 'trip'; S.trip.q = ''; planTrip(p); setSnap(2); } }
-  else if (a === 'tdelplace') { e.stopPropagation(); S.places.splice(+el.dataset.i, 1); savePlaces(); renderDynamic(true); }
-  else if (a === 'tsave') { const label = prompt('Paikan nimi (esim. Koti, Työ)', S.trip.dest.name); if (label !== null) { S.places.push({ ...S.trip.dest, label: label.trim() }); savePlaces(); toast('Paikka tallennettu ★'); renderDynamic(true); } }
+  else if (a === 'tdelplace') { e.stopPropagation(); S.places.splice(+el.dataset.i, 1); savePlaces(); S.lastBus = null; loadLastBus(); renderDynamic(true); }
+  else if (a === 'tsave') { const l = el.dataset.l; S.places.push({ ...S.trip.dest, label: l }); savePlaces(); toast(l ? `Tallennettu: ${l} ★` : 'Paikka tallennettu ★'); renderDynamic(true); S.lastBus = null; loadLastBus(); }
   else if (a === 'treplan') { if (S.trip.dest) planTrip(S.trip.dest); }
   else if (a === 'alert') { e.stopPropagation(); S.openAlert = S.openAlert === el.dataset.id ? null : el.dataset.id; renderDynamic(true); }
   else if (a === 'tsel') { const i = +el.dataset.i; S.trip.sel = S.trip.sel === i ? null : i; renderDynamic(true); drawTrip(); if (S.trip.sel != null) { setSnap(1); setTimeout(() => body.querySelectorAll('.trip')[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); } }
@@ -1399,14 +1495,14 @@ body.addEventListener('click', e => {
   else if (a === 'stop') selectStop(el.dataset.code);
   else if (a === 'veh') selectVehicle(el.dataset.id);
   else if (a === 'line') openLine(el.dataset.line);
-  else if (a === 'clearfilter') { S.lineFilter = null; S.focus = null; S.view = 'home'; for (const [id, m] of S.markers) styleMarker(id, m.el); render(); }
+  else if (a === 'clearfilter') { S.lineFilter = null; S.focus = null; S.view = 'home'; setRoute([]); for (const [id, m] of S.markers) styleMarker(id, m.el); render(); }
   else if (a === 'lineadd') { S.addStop = el.dataset.code; S.addOnlyLine = S.lineFilter; S.addBuffer = 1; S.view = 'add2'; render(); }
   else if (a === 'follow') { S.follow = !S.follow; renderDynamic(true); followFocus(true); }
   else if (a === 'fav') {
     if (e.target.closest('[data-act="delfav"]')) return;
     const f = S.favs[+el.dataset.i]; if (!f) return;
     const t = now(), w = walkTo(S.stops.get(f.stop));
-    const v = (S.dep.get(f.stop)?.list || []).filter(x => lineKey(x.line) === lineKey(f.line) && (!f.head || x.dest === f.head) && x.exp - t > -30)
+    const v = (S.dep.get(f.stop)?.list || []).filter(x => favHit(f, x) && x.exp - t > -30)
       .map(x => plan(x, w, f.buffer ?? 1)).find(p => p.pace !== 'missed');
     if (v?.visit.veh && S.vehicles.has(v.visit.veh)) selectVehicle(v.visit.veh); else selectStop(f.stop);
   }
@@ -1452,9 +1548,10 @@ function fitLine(line) {
 
 $('#btnLocate').addEventListener('click', () => {
   if (!S.me) { toast(S.gpsDenied ? 'Sijainti ei ole sallittu' : 'Haetaan sijaintia…'); startGPS(); return; }
-  map.easeTo({ center: S.me, zoom: Math.max(map.getZoom(), 15.5), padding: sheetPadding(), duration: 900 });
+  map?.easeTo({ center: S.me, zoom: Math.max(map.getZoom(), 15.5), padding: sheetPadding(), duration: 900 });
 });
 $('#btnPitch').addEventListener('click', () => {
+  if (!map) return;
   const flat = map.getPitch() < 20;
   map.easeTo({ pitch: flat ? 62 : 0, duration: 800 });
   $('#btnPitch span').textContent = flat ? '3D' : '2D';
@@ -1462,6 +1559,7 @@ $('#btnPitch').addEventListener('click', () => {
 // Satellite (aerial photo) map: National Land Survey of Finland orthophotos through the Kulku proxy.
 const ORTO = (location.hostname.endsWith('.netlify.app') ? '' : 'https://kulku.netlify.app') + '/api/orto/{z}/{x}/{y}';
 $('#btnSat').addEventListener('click', async () => {
+  if (!map) return;
   if (!S.sat) {
     try { const r = await fetch(ORTO.replace('{z}/{x}/{y}', '14/9206/4738')); if (!r.ok) throw 0; }
     catch { toast('Satelliittikuva ei ole vielä käytössä'); return; }
@@ -1469,7 +1567,7 @@ $('#btnSat').addEventListener('click', async () => {
   S.sat = !S.sat; store.set('kulku.sat', S.sat); applySat();
   toast(S.sat ? 'Satelliittikuva' : 'Kartta');
 });
-$('#btnNorth').addEventListener('click', () => map.easeTo({ bearing: 0, duration: 700 }));
+$('#btnNorth').addEventListener('click', () => map?.easeTo({ bearing: 0, duration: 700 }));
 
 // ---------- loops ----------
 async function pollDepartures(force) {
@@ -1480,14 +1578,27 @@ async function pollDepartures(force) {
   renderDynamic();
 }
 
+async function startMap() {
+  try { await initMap(); } catch (e) {
+    // No map (old phone or no connection): times, routes and favourites still work.
+    console.warn('map', e); map = undefined; document.body.classList.add('nomap');
+    if (snapIdx < 2) setSnap(2);
+    return;
+  }
+  syncMarkers(); renderBeacons(); updateWalkLine(); showMe(true);
+  if (S.focus?.type === 'vehicle') followFocus(true);
+  else if (S.focus?.type === 'stop') map.jumpTo({ center: S.stops.get(S.focus.id)?.pos || TURKU, zoom: 16, padding: sheetPadding() });
+  else if (S.lineFilter) fitLine(S.lineFilter);
+}
+
 async function main() {
   setSnap(1, false);
   render();
-  loadStatic();
-  await initMap();
+  // Position, buses and departures start at once; the map joins in when it is ready.
   startGPS();
-  await refreshVehicles();
-  handleHash();
+  loadStatic().then(() => { pollDepartures(); if (/^#(stop|fav)-/.test(location.hash) && !S.focus && S.view === 'home') handleHash(); });
+  refreshVehicles().then(() => { if (!/^#stop-/.test(location.hash) || S.stops.size) handleHash(); });
+  startMap();
   addEventListener('hashchange', handleHash);
   setInterval(() => { if (!document.hidden) refreshVehicles(); }, 4000);
   startPrecipitation($('#fx'), () => S.set.fx ? S.weather : null, () => map?.getBearing() || 0);
@@ -1507,8 +1618,9 @@ async function main() {
   loadAlerts(); setInterval(() => { if (!document.hidden) loadAlerts(); }, 5 * 60000);
   setInterval(() => { if (!document.hidden) loadLastBus(); }, 30000); setTimeout(loadLastBus, 4000);
   setInterval(() => { if (!document.hidden) pollDepartures(); }, 12000);
-  setInterval(() => { if (!document.hidden && S.view === 'trip' && S.trip.dest && S.trip.mode === 'now' && !S.trip.busy && Date.now() - S.trip.at > 60000) { const sel = S.trip.sel; planTrip(S.trip.dest).then(() => { if (sel != null && S.trip.plans?.[sel]) { S.trip.sel = sel; render(); } }); } }, 15000);
+  setInterval(() => { if (!document.hidden && S.view === 'trip' && S.trip.dest && S.trip.plans && S.trip.mode === 'now' && !S.trip.busy && Date.now() - S.trip.at > 60000) planTrip(S.trip.dest, true); }, 15000);
   setInterval(() => { if (!document.hidden && S.view !== 'add1' && S.view !== 'add2' && S.view !== 'add3') renderDynamic(); }, 1000);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js' + new URL(import.meta.url).search).catch(() => {});
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshVehicles(); pollDepartures(true); } });
 }
 main();

@@ -1,5 +1,5 @@
 // Real-time 3D bus in the line's colour, floating over holographic rings (three.js).
-import * as THREE from './vendor/three.module.js';
+import * as THREE from './vendor/three.min.js';
 
 function signTexture(line, dest) {
   const c = document.createElement('canvas'); c.width = 768; c.height = 96;
