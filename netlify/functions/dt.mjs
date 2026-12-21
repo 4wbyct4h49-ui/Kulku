@@ -6,6 +6,9 @@ const GEO = `${DT}/geocoding/v1/autocomplete`;
 // Service alerts (detours, cancellations) for Föli: a fixed query, so the shared key can't be used for anything else.
 const ALERTS_Q = `{ alerts(feeds: ["FOLI"]) { id alertHeaderText alertDescriptionText alertSeverityLevel effectiveStartDate effectiveEndDate
   entities { __typename ... on Route { shortName } ... on Stop { code name } } } }`;
+// Next scheduled departure of every line at one stop, up to three days ahead (for nights and rare lines).
+const NEXT_Q = `query($id: String!) { stop(id: $id) { stoptimesForPatterns(numberOfDepartures: 1, timeRange: 259200, omitNonPickups: true) {
+  pattern { headsign route { shortName } } stoptimes { serviceDay scheduledDeparture headsign } } } }`;
 const GEO_PARAMS = ['text', 'lang', 'layers', 'size', 'focus.point.lat', 'focus.point.lon',
   'boundary.rect.min_lat', 'boundary.rect.max_lat', 'boundary.rect.min_lon', 'boundary.rect.max_lon'];
 
@@ -39,6 +42,12 @@ export default async (req) => {
     if (j.op === 'alerts') {
       const r = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
         body: JSON.stringify({ query: ALERTS_Q }) });
+      return new Response(r.body, { status: r.status, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    if (j.op === 'next') {
+      if (!/^\w{1,12}$/.test(j.stop || '')) return new Response('bad stop', { status: 400, headers: cors });
+      const r = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
+        body: JSON.stringify({ query: NEXT_Q, variables: { id: 'FOLI:' + j.stop } }) });
       return new Response(r.body, { status: r.status, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
     if (typeof j.query !== 'string' || !/^\s*query[\s\S]*planConnection/.test(j.query) || /mutation/i.test(j.query))
