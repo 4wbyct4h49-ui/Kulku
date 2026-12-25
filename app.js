@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=17';
-import { createBusLayer } from './bus3dmap.js?v=17';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=17';
-import { addBuildings } from './buildings.js?v=17';
+import { mountBus3D } from './bus3d.js?v=18';
+import { createBusLayer } from './bus3dmap.js?v=18';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=18';
+import { addBuildings } from './buildings.js?v=18';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -423,8 +423,7 @@ function walkQuick(st) {
 let map;
 async function pickStyle() {
   for (const s of ['dark', 'fiord', 'liberty']) {
-    const url = `https://tiles.openfreemap.org/styles/${s}`;
-    try { const r = await fetchT(url, {}, 8000); if (r.ok) return url; } catch {}
+    try { const r = await fetchT(`https://tiles.openfreemap.org/styles/${s}`, {}, 15000); if (r.ok) return r.json(); } catch {}
   }
   throw new Error('offline');
 }
@@ -690,7 +689,7 @@ function renderBeacons() {
   }
 }
 
-function sheetPadding() { return innerWidth >= 700 ? { top: 60, bottom: 40, left: 460, right: 80 } : { top: 70, bottom: Math.round(Math.min(sheetVisible(), innerHeight * .6) + 20), left: 24, right: 64 }; }
+function sheetPadding() { return innerWidth >= 700 ? { top: 60, bottom: 40, left: 460, right: 80 } : { top: 70, bottom: Math.round(Math.min(sheetVisible(), innerHeight * .6 + foot) + 20), left: 24, right: 64 }; }
 
 function followFocus(first) {
   if (!S.follow || !map || covered()) return;
@@ -755,16 +754,35 @@ const wide = () => innerWidth >= 700; // on a tablet or computer the sheet is a 
 const cssPx = name => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 const snaps = () => {
   const H = sheet.offsetHeight; if (wide()) return [H, H, H];
-  const strip = 26 + (body.querySelector('.pk')?.offsetHeight || 80) + 18 + cssPx('--sab');
-  return [Math.min(strip, H), Math.round(Math.max(innerHeight * .54, Math.min(H, strip + 120))), H];
+  const end = foot ? 12 + foot : 18 + cssPx('--sab'), strip = 26 + (body.querySelector('.pk')?.offsetHeight || 80) + end;
+  // At half height the first card of the home screen can always be read, on a small phone and with big text too.
+  const card = S.view === 'home' && body.querySelector('#dyn > .card');
+  const need = card ? Math.min(innerHeight * .74, card.offsetTop + Math.min(card.offsetHeight, card.matches('.ask') ? 400 : 9.5 * parseFloat(document.documentElement.style.fontSize)) + end) : 0;
+  return [Math.min(strip, H), Math.round(Math.max(innerHeight * .54 + foot, need, Math.min(H, strip + 120))), H];
 };
+let half = 0, dragging = false; // the half height as it was last set, and whether a finger is moving the sheet
+function keepHalf() { if (half && !dragging && !wide() && Math.abs(snaps()[1] - half) > 12) setSnap(1); }
+// The free web host pins its own badge to the bottom corner of the page. The content ends above it, so it never covers a time.
+let foot = 0;
+function roomForBadge() {
+  const f = document.querySelector('body > iframe'), r = f?.getBoundingClientRect();
+  const h = !r?.height || wide() ? 0 : Math.round(innerHeight - r.top);
+  if (h === foot || h > 120) return;
+  foot = h; document.documentElement.style.setProperty('--foot', h + 'px'); document.body.classList.toggle('hostbar', h > 0);
+  setSnap(snapIdx, false);
+}
+function watchBadge() {
+  const settle = () => { clearTimeout(watchBadge.h); watchBadge.h = setTimeout(roomForBadge, 150); }, size = new ResizeObserver(settle);
+  const look = () => { document.querySelectorAll('body > iframe').forEach(f => size.observe(f)); settle(); };
+  new MutationObserver(look).observe(document.body, { childList: true }); look(); roomForBadge();
+}
 function sheetVisible() { return snaps()[snapIdx]; }
 function setSnap(i, anim = true) {
   const was = snapIdx;
   snapIdx = clamp(i, 0, 2);
   sheet.classList.toggle('anim', anim);
   sheet.style.transform = `translate3d(0,${sheet.offsetHeight - snaps()[snapIdx]}px,0)`;
-  document.body.dataset.snap = snapIdx;
+  document.body.dataset.snap = snapIdx; half = snapIdx === 1 ? snaps()[1] : 0; dragging = false;
   if (snapIdx < 2 && !wide() && body.scrollTop) body.scrollTo({ top: 0, behavior: anim ? 'smooth' : 'auto' });
   if (was === 2 && snapIdx < 2) settleMarkers();
 }
@@ -786,7 +804,7 @@ function setSnap(i, anim = true) {
       g.y = y;
     }
     if (e.cancelable) e.preventDefault();
-    if (!dragged) { dragged = true; sheet.classList.remove('anim'); document.activeElement?.blur?.(); }
+    if (!dragged) { dragged = dragging = true; sheet.classList.remove('anim'); document.activeElement?.blur?.(); }
     const to = g.y0 + y - g.y;
     sheet.style.transform = `translate3d(0,${clamp(to, 0, sheet.offsetHeight - 70)}px,0)`;
     if (g.inBody) body.scrollTop = Math.max(0, -to); // past the top the content follows the same finger
@@ -807,7 +825,7 @@ function setSnap(i, anim = true) {
     const step = t => { const dt = Math.min(34, t - last); last = t; body.scrollTop += v * dt; v *= .997 ** dt; if (v > .03 && !g) requestAnimationFrame(step); };
     requestAnimationFrame(step);
   };
-  sheet.addEventListener('touchstart', e => { if (e.touches.length === 1) start(e.touches[0].clientX, e.touches[0].clientY, e.target); else g = null; }, { passive: true });
+  sheet.addEventListener('touchstart', e => { if (e.touches.length === 1) start(e.touches[0].clientX, e.touches[0].clientY, e.target); else end(); }, { passive: true });
   sheet.addEventListener('touchmove', e => { if (e.touches.length === 1) move(e.touches[0].clientX, e.touches[0].clientY, e); }, { passive: false });
   sheet.addEventListener('touchend', end); sheet.addEventListener('touchcancel', end);
   sheet.addEventListener('pointerdown', e => {
@@ -818,7 +836,11 @@ function setSnap(i, anim = true) {
   });
   $('#grab').addEventListener('click', () => { if (!dragged) setSnap(snapIdx === 1 ? 2 : 1); });
   body.addEventListener('wheel', e => { if (snapIdx < 2 && e.deltaY > 0) setSnap(2); }, { passive: true });
-  addEventListener('resize', () => setSnap(snapIdx, false));
+  let turned = wide();
+  addEventListener('resize', () => {
+    roomForBadge(); setSnap(snapIdx, false);
+    if (wide() !== turned) { turned = wide(); requestAnimationFrame(() => { map?.resize(); reframe(); }); } // the phone was turned
+  });
   // Typing needs room: open fully at once (an animation would confuse the iPhone keyboard), and keep the list above the keys.
   body.addEventListener('focusin', e => { if (e.target.matches('input')) setSnap(2, false); });
   body.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement?.matches?.('input')) scrollTo(0, 0); }, 60));
@@ -943,6 +965,7 @@ function renderDynamic(force) {
   const V = VIEW[S.view];
   paint($('#sub'), V.sub?.());
   paint($('#dyn'), V.dyn?.());
+  if (S.view === 'home') keepHalf();
 }
 
 // Building blocks shared by all screens.
@@ -1360,14 +1383,19 @@ function drawLine(fit) {
   const v = [...S.vehicles.values()].find(x => lineKey(x.line) === lineKey(S.lineFilter) && x.dir === d.dir && x.trip);
   if (v) shapeFor(v.trip).then(sh => { if (S.view === 'line') setRoute(sh, lineColor(v.line)); });
 }
-function fitTo(pts, maxZoom = 15.5) {
+function fitTo(pts, maxZoom = 15.5, signs = []) {
   if (!map || !pts.length) return;
   const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0])), padding = sheetPadding();
+  // A stop's sign stands centred over the stop: keep half its width free on the side where the stop is, so no button covers it.
+  const west = b.getWest(), span = b.getEast() - west || 1, side = { left: 0, right: 0 };
+  for (const s of signs) { const x = (s.pos[0] - west) / span, half = Math.min(90, s.name.length * 3.8 + 22); if (Math.abs(x - .5) < .55 && Math.abs(x - .5) > .15) side[x < .5 ? 'left' : 'right'] = half; }
+  padding.left += Math.max(0, side.left - 16); padding.right += side.right; if (signs.length) padding.top += 34;
   // The map already carries the padding of its last move, so only the difference is asked for here.
   const p = map.getPadding(), more = {}; for (const k in padding) more[k] = padding[k] - (p[k] || 0);
   let cam = null; try { cam = map.cameraForBounds(b, { padding: more, maxZoom, bearing: 0 }); } catch {}
   map.easeTo({ center: b.getCenter(), zoom: cam ? cam.zoom - (S.set.flat ? 0 : .3) : 12, bearing: 0, pitch: tilt(35), padding, duration: 1000 });
 }
+const signsOf = legs => legs.filter(l => l.mode !== 'WALK' && l.from.stop).map(l => S.stops.get(String(l.from.stop.code))).filter(Boolean);
 const fitLine = line => fitTo([...S.vehicles.values()].filter(v => lineKey(v.line) === lineKey(line)).map(v => v.pos), 14.5);
 
 // ---------- one bus ----------
@@ -1709,7 +1737,7 @@ function drawTrip(keepCamera) {
   const legs = S.view === 'route' ? routeNow()?.legs : S.guide && (S.view === 'guide' || S.view === 'home') ? S.guide.legs : null;
   src.setData({ type: 'FeatureCollection', features: (legs || []).filter(l => l.geom.length > 1).map(l => ({ type: 'Feature',
     properties: { walk: l.mode === 'WALK', c: l.mode === 'WALK' ? '#ffffff' : l.color ? vivid(l.color.slice(1)) : lineColor(l.line) }, geometry: { type: 'LineString', coordinates: l.geom } })) });
-  if (legs && !keepCamera) fitTo(legs.flatMap(l => l.geom), 16);
+  if (legs && !keepCamera) fitTo(legs.flatMap(l => l.geom), 16, signsOf(legs));
 }
 
 // ---------- trips at a chosen time ----------
@@ -1772,7 +1800,7 @@ function followGuide(first) {
   if (!first && key === guideShown) return;
   guideShown = key;
   const stop = herePos(L.from);
-  fitTo([...(me ? [me] : []), ...(L.mode === 'WALK' && L.geom.length ? L.geom : [stop]), ...(bus && dist(bus, stop) < 4000 ? [bus] : [])], 17);
+  fitTo([...(me ? [me] : []), ...(L.mode === 'WALK' && L.geom.length ? L.geom : [stop]), ...(bus && dist(bus, stop) < 4000 ? [bus] : [])], 17, signsOf(g.legs.slice(g.i, g.i + 2)));
 }
 function endGuide(msg) {
   const inView = S.view === 'guide';
@@ -1976,7 +2004,10 @@ const ACT = {
   savekey: () => { const k = ($('#dtk')?.value || '').trim(); if (!k) return; S.dtKey = k; store.set('kulku.dtkey', k); $('#dtk').value = ''; renderDynamic(true); toast('Avain tallennettu'); },
   delkey: () => { S.dtKey = ''; store.set('kulku.dtkey', ''); renderDynamic(true); toast('Avain poistettu'); }
 };
-body.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && !el.disabled) ACT[el.dataset.act]?.(el); });
+body.addEventListener('click', e => {
+  if (foot && e.detail && e.clientY > innerHeight - foot) return; // under the strip of the badge nothing can be seen, so nothing opens
+  const el = e.target.closest('[data-act]'); if (el && !el.disabled) ACT[el.dataset.act]?.(el);
+});
 body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-act]:not(button)')) e.target.click(); });
 
 // ---------- map buttons ----------
@@ -2071,16 +2102,24 @@ async function startMap() {
     return;
   }
   if (document.body.classList.contains('nomap')) { document.body.classList.remove('nomap'); if (S.view === 'home' && !body.scrollTop) setSnap(1); }
-  syncMarkers(); renderBeacons(); updateWalkLine(); showMe(true);
-  if (S.view === 'vehicle') followFocus(true);
-  else if (S.focus?.type === 'stop') map.jumpTo({ center: S.stops.get(S.focus.id)?.pos || TURKU, zoom: 16, padding: sheetPadding() });
+  syncMarkers(); showMe(); reframe();
+  map.once('style.load', () => { viewOnMap(); reframe(); }); // only now the map can draw a route that was opened before it was ready
+}
+// Brings what is being looked at into the free part of the map: when the map is ready, and after the phone is turned.
+function reframe() {
+  if (!map) return;
+  const stop = S.focus?.type === 'stop' ? S.stops.get(S.focus.id)?.pos : null;
+  if (S.view === 'vehicle' || S.view === 'guide') { S.follow = true; followFocus(true); }
+  else if (S.view === 'route') drawTrip();
   else if (S.view === 'line') drawLine(true);
+  else if (stop) map.jumpTo({ center: stop, zoom: 16, padding: sheetPadding() });
+  else showMe(true);
 }
 
 async function main() {
   try { history.replaceState(null, ''); } catch {}
   S.guide = store.get('kulku.guide', null);
-  textSize(); render(); setSnap(1, false);
+  textSize(); render(); setSnap(1, false); watchBadge();
   // Position, buses and departures start at once; the map joins in when it is ready.
   initGPS();
   loadStatic().then(() => { pollDepartures(); openHash(); });
