@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=18';
-import { createBusLayer } from './bus3dmap.js?v=18';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=18';
-import { addBuildings } from './buildings.js?v=18';
+import { mountBus3D } from './bus3d.js?v=19';
+import { createBusLayer } from './bus3dmap.js?v=19';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=19';
+import { addBuildings } from './buildings.js?v=19';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -755,9 +755,9 @@ const cssPx = name => parseFloat(getComputedStyle(document.documentElement).getP
 const snaps = () => {
   const H = sheet.offsetHeight; if (wide()) return [H, H, H];
   const end = foot ? 12 + foot : 18 + cssPx('--sab'), strip = 26 + (body.querySelector('.pk')?.offsetHeight || 80) + end;
-  // At half height the first card of the home screen can always be read, on a small phone and with big text too.
-  const card = S.view === 'home' && body.querySelector('#dyn > .card');
-  const need = card ? Math.min(innerHeight * .74, card.offsetTop + Math.min(card.offsetHeight, card.matches('.ask') ? 400 : 9.5 * parseFloat(document.documentElement.style.fontSize)) + end) : 0;
+  // At half height the first card or list of the home screen can always be read, on a small phone and with big text too.
+  const top = S.view === 'home' && body.querySelector('#dyn > .card, #dyn > .list, #dyn > .skel');
+  const need = top ? Math.min(innerHeight * .74, top.offsetTop + (top.matches('.ask') ? top.offsetHeight : 9.5 * parseFloat(document.documentElement.style.fontSize)) + end) : 0;
   return [Math.min(strip, H), Math.round(Math.max(innerHeight * .54 + foot, need, Math.min(H, strip + 120))), H];
 };
 let half = 0, dragging = false; // the half height as it was last set, and whether a finger is moving the sheet
