@@ -1,4 +1,17 @@
-# Netlify hosts the same static app plus the route-search proxy (netlify/functions/dt.mjs).
+# The app itself lives on GitHub Pages: https://4wbyct4h49-ui.github.io/Kulku/
+# Netlify answers the route searches (netlify/functions) and passes visitors of the old address on (moved.html).
 [build]
   publish = "."
   command = ""
+
+[[redirects]]
+  from = "/"
+  to = "/moved.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/index.html"
+  to = "/moved.html"
+  status = 200
+  force = true
