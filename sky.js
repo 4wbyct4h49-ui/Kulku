@@ -1,4 +1,4 @@
-import { tintBuildings } from './buildings.js?v=16';
+import { tintBuildings } from './buildings.js?v=17';
 // Real sun position, live Turku weather, and rain/snow falling over the 3D map.
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 

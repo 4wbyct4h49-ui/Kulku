@@ -6,6 +6,7 @@
 <title>Mis ny?</title>
 <meta name="description" content="Turun bussit livenä 3D-kartalla. Näet oman bussisi, milloin lähteä ja ehditkö kävellen.">
 <meta name="theme-color" content="#05070d">
+<meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,7 +15,7 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <div id="map"></div>
@@ -22,13 +23,13 @@
 <div id="topfade"></div>
 
 <div id="mapbtns">
-  <button class="mbtn" id="btnLocate" aria-label="Oma sijainti"><svg viewBox="0 0 24 24"><path d="M21 3 3 10.5l7.2 2.3L12.5 20z"/></svg></button>
-  <button class="mbtn" id="btnPitch" aria-label="2D tai 3D"><span>3D</span></button>
-  <button class="mbtn" id="btnSat" aria-label="Satelliittikuva"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5zM2 12.5l10 5 10-5-2.2-1.1L12 15.3 4.2 11.4zM2 16.5l10 5 10-5-2.2-1.1L12 19.3l-7.8-3.9z"/></svg></button>
-  <button class="mbtn" id="btnNorth" aria-label="Pohjoinen ylös"><svg viewBox="0 0 24 24" id="compass"><path d="M12 2 7 13h10z" class="n"/><path d="M12 22 7 13h10z" class="s"/></svg></button>
+  <button class="mbtn" id="btnLocate" aria-label="Näytä oma sijaintini"><svg class="st" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.6l7 2.4 2.4 7z"/></svg></button>
+  <button class="mbtn" id="btnPitch" aria-label="3D-kartta päälle tai pois"><span>3D</span></button>
+  <button class="mbtn" id="btnSat" aria-label="Ilmakuva päälle tai pois" hidden><svg class="st" viewBox="0 0 24 24"><path d="m12 3.5 9 4.7-9 4.7-9-4.7zM3 12.4l9 4.7 9-4.7M3 16.4l9 4.7 9-4.7"/></svg></button>
+  <button class="mbtn" id="btnNorth" aria-label="Käännä pohjoinen ylös" hidden><svg viewBox="0 0 24 24" id="compass"><path d="M12 2 7.5 12h9z" class="n"/><path d="M12 22 7.5 12h9z" class="s"/></svg></button>
 </div>
 
-<section id="sheet" aria-label="Paneeli">
+<section id="sheet" aria-label="Bussit ja haku">
   <div id="grab"><div class="handle"></div></div>
   <div id="sheetBody"></div>
 </section>
@@ -37,6 +38,6 @@
 
 <noscript>Mis ny? tarvitsee JavaScriptin.</noscript>
 <script src="vendor/maplibre-gl.js"></script>
-<script type="module" src="app.js?v=16"></script>
+<script type="module" src="app.js?v=17"></script>
 </body>
 </html>

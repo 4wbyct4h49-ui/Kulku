@@ -1,11 +1,13 @@
-# Kulku – Turun bussit livenä 3D-kartalla
+# Mis ny? – Turun bussit livenä 3D-kartalla
 
 Avaa iPhonen Safarissa GitHub Pages -osoite, paina Jaa-painiketta ja valitse **Lisää Koti-valikkoon**. Sovellus aukeaa silloin koko näytölle kuin oikea sovellus.
 
 - Kaikki Fölin bussit livenä 3D-kartalla (päivitys 4 s välein)
 - Omat bussit: milloin lähteä, ehditkö kävellen vai pitääkö juosta, onko bussi myöhässä
 - Bussin seuranta: kamera seuraa, reitti kartalla, 3D-malli bussista ja seuraavat pysäkit
-- Lähimmät pysäkit, linja- ja pysäkkihaku
+- Yksi haku kaikelle: osoitteet, paikat, pysäkit ja linjat
+- Reittihaku (lähde nyt, lähtöaika tai perilläoloaika) ja askel askeleelta etenevä opastus perille
+- Lähtevät bussit läheltäsi, linjojen reitit ja pysäkit, liikennetiedotteet
 
 Data: Fölin avoin rajapinta (data.foli.fi). Kartta: OpenFreeMap / OpenStreetMap, MapLibre GL. 3D: three.js.
 
