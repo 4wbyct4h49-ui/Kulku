@@ -1,8 +1,8 @@
 // Kulku: Turun bussit livenä 3D-kartalla. Data: Föli open data (data.foli.fi).
-import { mountBus3D } from './bus3d.js?v=19';
-import { createBusLayer } from './bus3dmap.js?v=19';
-import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=19';
-import { addBuildings } from './buildings.js?v=19';
+import { mountBus3D } from './bus3d.js?v=20';
+import { createBusLayer } from './bus3dmap.js?v=20';
+import { applySun, fetchWeather, weatherLabel, startPrecipitation, sunDay } from './sky.js?v=20';
+import { addBuildings } from './buildings.js?v=20';
 
 const API = 'https://data.foli.fi';
 const TURKU = [22.2666, 60.4518];
@@ -17,6 +17,26 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
+// People who open the old address (moved.html) bring their own buses and places along in the link, once: #m={favs,places,set,to}.
+(function moveIn() {
+  if (!location.hash.startsWith('#m=')) return;
+  let d = null; try { d = JSON.parse(decodeURIComponent(location.hash.slice(3))); } catch {}
+  const text = (v, max = 90) => typeof v === 'string' ? v.slice(0, max) : '';
+  const to = text(d?.to, 500);
+  try { history.replaceState(null, '', location.pathname + location.search + (to[0] === '#' ? to : '')); } catch {}
+  if (!d || store.get('kulku.moved', false)) return;
+  const add = (key, list, clean, same) => {
+    const have = store.get(key, []);
+    for (const x of Array.isArray(list) ? list.slice(0, 50) : []) { const y = x && clean(x); if (y && !have.some(h => same(h, y))) have.push(y); }
+    if (have.length) store.set(key, have);
+  };
+  add('kulku.favs', d.favs, f => /^\w{1,6}$/.test(f.line ?? '') && /^\w{1,12}$/.test(f.stop ?? '') && { line: String(f.line), stop: String(f.stop), name: text(f.name), head: text(f.head), label: text(f.label),
+    buffer: clamp(Math.round(+f.buffer) || 0, 0, 15), when: ['morning', 'evening'].includes(f.when) ? f.when : 'auto' }, (a, b) => a.line === b.line && a.stop === b.stop && (a.head || '') === b.head);
+  add('kulku.places', d.places, p => Array.isArray(p.pos) && p.pos.length === 2 && p.pos.every(Number.isFinite) && text(p.name) && { name: text(p.name), sub: text(p.sub), label: text(p.label), pos: p.pos },
+    (a, b) => a.label && a.label === b.label || a.name === b.name);
+  if (d.set && typeof d.set === 'object' && !store.get('kulku.set', null)) store.set('kulku.set', Object.fromEntries(['bus3d', 'fx', 'flat', 'big'].filter(k => typeof d.set[k] === 'boolean').map(k => [k, d.set[k]])));
+  store.set('kulku.moved', true);
+})();
 const fmtClock = t => new Date(t * 1000).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Helsinki' });
 const fmtDur = s => { s = Math.max(0, s); if (s < 60) return '<1 min'; const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const mins = s => Math.max(0, Math.floor(s / 60));
@@ -689,7 +709,7 @@ function renderBeacons() {
   }
 }
 
-function sheetPadding() { return innerWidth >= 700 ? { top: 60, bottom: 40, left: 460, right: 80 } : { top: 70, bottom: Math.round(Math.min(sheetVisible(), innerHeight * .6 + foot) + 20), left: 24, right: 64 }; }
+function sheetPadding() { return innerWidth >= 700 ? { top: 60, bottom: 40, left: 460, right: 80 } : { top: 70, bottom: Math.round(Math.min(sheetVisible(), innerHeight * .6) + 20), left: 24, right: 64 }; }
 
 function followFocus(first) {
   if (!S.follow || !map || covered()) return;
@@ -754,28 +774,15 @@ const wide = () => innerWidth >= 700; // on a tablet or computer the sheet is a 
 const cssPx = name => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 const snaps = () => {
   const H = sheet.offsetHeight; if (wide()) return [H, H, H];
-  const end = foot ? 12 + foot : 18 + cssPx('--sab'), strip = 26 + (body.querySelector('.pk')?.offsetHeight || 80) + end;
+  const end = 18 + cssPx('--sab'), strip = 26 + (body.querySelector('.pk')?.offsetHeight || 80) + end;
   // At half height the first card or list of the home screen can always be read, on a small phone and with big text too.
-  const top = S.view === 'home' && body.querySelector('#dyn > .card, #dyn > .list, #dyn > .skel');
-  const need = top ? Math.min(innerHeight * .74, top.offsetTop + (top.matches('.ask') ? top.offsetHeight : 9.5 * parseFloat(document.documentElement.style.fontSize)) + end) : 0;
-  return [Math.min(strip, H), Math.round(Math.max(innerHeight * .54 + foot, need, Math.min(H, strip + 120))), H];
+  const top = S.view === 'home' && body.querySelector('#dyn > .card, #dyn > .list, #dyn > .skel, #dyn > .hint');
+  const all = top && (top.matches('.ask') ? top : top.querySelector('.facts')), least = top ? top.offsetTop + 9.5 * parseFloat(document.documentElement.style.fontSize) : 0;
+  const need = top ? Math.min(innerHeight * .74, Math.max(top.matches('.ask') ? 0 : least, all ? all.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + body.scrollTop : 0) + end) : 0;
+  return [Math.min(strip, H), Math.round(Math.max(innerHeight * .54, need, Math.min(H, strip + 120))), H];
 };
 let half = 0, dragging = false; // the half height as it was last set, and whether a finger is moving the sheet
 function keepHalf() { if (half && !dragging && !wide() && Math.abs(snaps()[1] - half) > 12) setSnap(1); }
-// The free web host pins its own badge to the bottom corner of the page. The content ends above it, so it never covers a time.
-let foot = 0;
-function roomForBadge() {
-  const f = document.querySelector('body > iframe'), r = f?.getBoundingClientRect();
-  const h = !r?.height || wide() ? 0 : Math.round(innerHeight - r.top);
-  if (h === foot || h > 120) return;
-  foot = h; document.documentElement.style.setProperty('--foot', h + 'px'); document.body.classList.toggle('hostbar', h > 0);
-  setSnap(snapIdx, false);
-}
-function watchBadge() {
-  const settle = () => { clearTimeout(watchBadge.h); watchBadge.h = setTimeout(roomForBadge, 150); }, size = new ResizeObserver(settle);
-  const look = () => { document.querySelectorAll('body > iframe').forEach(f => size.observe(f)); settle(); };
-  new MutationObserver(look).observe(document.body, { childList: true }); look(); roomForBadge();
-}
 function sheetVisible() { return snaps()[snapIdx]; }
 function setSnap(i, anim = true) {
   const was = snapIdx;
@@ -838,7 +845,7 @@ function setSnap(i, anim = true) {
   body.addEventListener('wheel', e => { if (snapIdx < 2 && e.deltaY > 0) setSnap(2); }, { passive: true });
   let turned = wide();
   addEventListener('resize', () => {
-    roomForBadge(); setSnap(snapIdx, false);
+    setSnap(snapIdx, false);
     if (wide() !== turned) { turned = wide(); requestAnimationFrame(() => { map?.resize(); reframe(); }); } // the phone was turned
   });
   // Typing needs room: open fully at once (an animation would confuse the iPhone keyboard), and keep the list above the keys.
@@ -1073,7 +1080,9 @@ function nearSection() {
     return S.gps === 'none' ? '' : sec('Lähtee läheltäsi') + skeleton(3);
   }
   const all = nearRows(), n = S.more ? 24 : S.favs.length ? 5 : 6;
-  if (!all.length) return sec('Lähtee läheltäsi') + (S.lastUpdate && S.stopList.length ? '<div class="hint">Läheltäsi ei lähde busseja juuri nyt.</div>' : skeleton(3));
+  // "Nothing leaves" is said only when the timetable has been asked too: at night the live feed alone is empty.
+  const asked = !hasRouting() || nearestStops(4).every(s => S.next.get(s.code)?.busy === undefined && S.next.has(s.code));
+  if (!all.length) return sec('Lähtee läheltäsi') + (S.lastUpdate && S.stopList.length && asked ? '<div class="hint">Läheltäsi ei lähde busseja juuri nyt.</div>' : skeleton(3));
   return sec('Lähtee läheltäsi') + `<div class="list">${all.slice(0, n).map(x => nearRow(x)).join('')}</div>`
     + (all.length > n || S.more ? `<button class="wide" data-act="more">${S.more ? 'Näytä vähemmän' : 'Näytä lisää'}</button>` : '');
 }
@@ -1600,7 +1609,7 @@ const fmtWhen = t => {
   const day = x => helInput(x).slice(0, 10), d = day(t);
   const pre = d === day(now()) ? '' : d === day(now() + 86400) ? 'huomenna '
     : new Date(t * 1000).toLocaleDateString('fi-FI', { weekday: 'short', ...(t - now() < 6 * 86400 ? {} : { day: 'numeric', month: 'numeric' }), timeZone: 'Europe/Helsinki' }) + ' ';
-  return pre + 'klo ' + fmtClock(t);
+  return pre + 'klo\u00a0' + fmtClock(t);
 };
 // The same for the narrow column at the end of a row: "07.51" today, "ma 07.51" on another day.
 const fmtSoon = t => (helInput(t).slice(0, 10) === helInput(now()).slice(0, 10) ? '' : new Date(t * 1000).toLocaleDateString('fi-FI', { weekday: 'short', timeZone: 'Europe/Helsinki' }) + ' ') + fmtClock(t);
@@ -1671,7 +1680,7 @@ const leaveTone = p => { const s = p.start - now(); return s > 60 ? 'var(--good)
 function tripCard(p, i, first) {
   const r = rides(p)[0];
   return `<div class="card trip" data-act="route" data-i="${i}" data-key="${esc(tripKey(p) + p.start)}" style="--tone:${leaveTone(p)}">
-    <div class="row top"><div class="grow"><div class="tell">${leaveText(p)}</div><div class="li-s">${r ? `Bussi ${esc(r.line)} klo ${fmtClock(r.start)}, ${esc(r.from.name)}` : 'Kävele koko matka'}</div></div>
+    <div class="row top"><div class="grow"><div class="tell">${leaveText(p)}</div><div class="li-s">${r ? `Bussi ${esc(r.line)} klo\u00a0${fmtClock(r.start)}, ${esc(r.from.name)}` : 'Kävele koko matka'}</div></div>
       <div class="arrive"><div class="li-s ${first ? 'first' : ''}">${first ? 'Ensin perillä' : 'Perillä'}</div><b>${fmtClock(p.end)}</b></div></div>
     <div class="chain">${legChain(p)}</div>
     <div class="then">${fmtDur(p.dur)} · ${changes(p)} · kävelyä ${fmtDist(p.walk)}</div></div>`;
@@ -1718,7 +1727,7 @@ function stepsHTML(legs, dest, end, at = -1, riding = false) {
       <div class="li-s">${b.live ? `${ICON.live}<span style="color:${delayColor(late)}">${fmtDelay(late)}</span>${b.v ? ' · katso bussi kartalla' : ''}` : 'Aikataulun mukaan'}</div>
       ${alertsHTML(alertsFor(l.line, [l.from, l.to], l.start))}${next ? `<div class="li-s warn">Vaihda bussiin ${esc(next.line)}, aikaa ${fmtDur(next.start - l.end)}</div>` : ''}</div></div>`;
   });
-  return h + `<div class="step"><div class="ti">${ico(ICON.flag, 'good')}</div><div class="grow"><div class="li-t">Perillä klo ${fmtClock(end)}</div><div class="li-s">${esc(dest)}</div></div></div></div>`;
+  return h + `<div class="step"><div class="ti">${ico(ICON.flag, 'good')}</div><div class="grow"><div class="li-t">Perillä klo\u00a0${fmtClock(end)}</div><div class="li-s">${esc(dest)}</div></div></div></div>`;
 }
 const routeNow = () => S.trip.plans?.[S.trip.sel];
 VIEW.route = {
@@ -1840,7 +1849,7 @@ function guideNow() {
   const g = S.guide, L = g?.legs[g.i]; if (!L) return null;
   const t = now(), walk = L.mode === 'WALK', ride = walk ? g.legs[g.i + 1] : L;
   if (!ride) { const m = S.me ? dist(S.me, g.dest.pos) * 1.3 : L.dist; return { icon: ICON.walk, tone: 'var(--good)', title: 'Kävele perille', sub: `<b>${esc(g.dest.name)}</b> · ${fmtDist(m)} · ${fmtDur(m / WALK * WF())}`, say: g.i ? 'Kävele perille' : '' }; }
-  const b = legLive(ride), bus = `${ICON.bus}<b>${esc(ride.line)}</b> klo ${fmtClock(b.dep)}${b.live ? ` <span style="color:${delayColor(b.dep - ride.start + ride.delay)}">${fmtDelay(b.dep - ride.start + ride.delay)}</span>` : ''}`;
+  const b = legLive(ride), bus = `${ICON.bus}<b>${esc(ride.line)}</b> klo\u00a0${fmtClock(b.dep)}${b.live ? ` <span style="color:${delayColor(b.dep - ride.start + ride.delay)}">${fmtDelay(b.dep - ride.start + ride.delay)}</span>` : ''}`;
   if (walk) {
     const st = S.stops.get(String(ride.from.stop?.code)), here = g.here && S.me && dist(S.me, herePos(ride.from)) < 5000;
     const w = here ? (st ? walkTo(st) : null) || { meters: L.dist, seconds: L.dur } : { meters: Math.max(L.dist, 60), seconds: L.dur }, p = plan({ exp: b.dep }, w, 1), to = `Pysäkille <b>${esc(ride.from.name)}</b>`, facts = `${bus} ${walkText(w)}`;
@@ -1853,17 +1862,17 @@ function guideNow() {
   if (!g.on) return { icon: ICON.stand, tone: b.dep - t < 90 ? 'var(--accent)' : 'var(--good)', title: `Bussi ${esc(ride.line)} tulee ${fmtIn(b.dep - t, b.dep)}`, sub: `Odota pysäkillä <b>${esc(ride.from.name)}</b>`, bus, then: `Suunta ${esc(ride.head)}`, say: b.dep - t < 75 ? `Bussi ${ride.line} tulee kohta` : '' };
   const code = String(ride.to.stop?.code || ''), k = b.v ? b.v.onward.findIndex(o => o.code === code) : -1, last = b.v?.nextCode === code;
   if (last && b.v) { const f = S.onboardDest === code; if (!f) { S.onboardDest = code; } remindExit(b.v); }
-  return { icon: last ? ICON.flag : ICON.bus, tone: last ? 'var(--hot)' : 'var(--accent)', title: last ? 'Jää pois seuraavalla' : `Jää pois ${fmtIn(b.arr - t, b.arr)}`, sub: `Pysäkillä <b>${esc(ride.to.name)}</b>`, bus: `${ICON.clock}<b>klo ${fmtClock(b.arr)}</b>${k > 0 ? `${k + 1} pysäkin päästä` : ''}` };
+  return { icon: last ? ICON.flag : ICON.bus, tone: last ? 'var(--hot)' : 'var(--accent)', title: last ? 'Jää pois seuraavalla' : `Jää pois ${fmtIn(b.arr - t, b.arr)}`, sub: `Pysäkillä <b>${esc(ride.to.name)}</b>`, bus: `${ICON.clock}<b>klo\u00a0${fmtClock(b.arr)}</b>${k > 0 ? `${k + 1} pysäkin päästä` : ''}` };
 }
 function guideCard(open) {
   const g = S.guide, n = guideNow(); if (!n) return '';
   return `<div class="card guide" style="--tone:${n.tone}" ${open ? '' : 'data-act="openguide"'}><div class="row">${ico(n.icon, 'tone')}<div class="grow"><div class="tell">${n.title}</div><div class="li-s">${n.sub}</div></div></div>
     ${n.bus ? `<div class="facts">${n.bus}</div>` : ''}${n.then ? `<div class="then">${n.then}</div>` : ''}${n.retry ? '<button class="primary" data-act="replan">Etsi uusi reitti</button>' : ''}
-    <div class="dots">${g.legs.map((_, i) => `<i class="${i < g.i ? 'past' : i === g.i ? 'cur' : ''}"></i>`).join('')}<span>${esc(g.dest.name)} klo ${fmtClock(g.end)}</span></div></div>`;
+    <div class="dots">${g.legs.map((_, i) => `<i class="${i < g.i ? 'past' : i === g.i ? 'cur' : ''}"></i>`).join('')}<span>${esc(g.dest.name)} klo\u00a0${fmtClock(g.end)}</span></div></div>`;
 }
 VIEW.guide = {
   html: () => header(esc(S.guide?.dest.name || 'Matka'), { right: '<button class="link" data-act="endguide">Lopeta</button>' }) + '<div id="dyn"></div>',
-  sub: () => S.guide ? `Perillä noin klo ${fmtClock(S.guide.end)}` : '',
+  sub: () => S.guide ? `Perillä noin klo\u00a0${fmtClock(S.guide.end)}` : '',
   dyn: () => { const g = S.guide; return g ? guideCard(true) + sec('Koko matka') + stepsHTML(g.legs, g.dest.name, g.end, g.i, g.on) + '<div class="hint">Pidä sovellus auki, niin saat ääniohjeet. Näyttö pysyy päällä matkan ajan.</div>' : '<div class="hint">Matka on päättynyt.</div>'; }
 };
 
@@ -1899,7 +1908,7 @@ function lastBusCard() {
   const p = L.plan, left = p.start - now(); if (left < -60 || left > 4 * 3600) return '';
   const ride = p.legs.find(l => l.mode !== 'WALK');
   return `<div class="card own" style="--tone:${left < 900 ? 'var(--bad)' : 'var(--accent)'}" data-act="toplace" data-i="${S.places.indexOf(L.home)}"><div class="row">${ico(ICON.moon, 'tone')}<div class="grow"><div class="li-s">Viimeinen bussi kotiin</div><div class="tell">Lähde ${left > 60 ? fmtIn(left, p.start) : 'nyt'}</div></div></div>
-    ${ride ? `<div class="facts">${ICON.bus}<b>${esc(ride.line)}</b><span>klo ${fmtClock(ride.start)}, ${esc(ride.from?.name || '')}</span></div>` : ''}<div class="then">Kotona ${fmtClock(p.end)}</div></div>`;
+    ${ride ? `<div class="facts">${ICON.bus}<b>${esc(ride.line)}</b><span>klo\u00a0${fmtClock(ride.start)}, ${esc(ride.from?.name || '')}</span></div>` : ''}<div class="then">Kotona ${fmtClock(p.end)}</div></div>`;
 }
 
 // ---------- settings ----------
@@ -2004,10 +2013,7 @@ const ACT = {
   savekey: () => { const k = ($('#dtk')?.value || '').trim(); if (!k) return; S.dtKey = k; store.set('kulku.dtkey', k); $('#dtk').value = ''; renderDynamic(true); toast('Avain tallennettu'); },
   delkey: () => { S.dtKey = ''; store.set('kulku.dtkey', ''); renderDynamic(true); toast('Avain poistettu'); }
 };
-body.addEventListener('click', e => {
-  if (foot && e.detail && e.clientY > innerHeight - foot) return; // under the strip of the badge nothing can be seen, so nothing opens
-  const el = e.target.closest('[data-act]'); if (el && !el.disabled) ACT[el.dataset.act]?.(el);
-});
+body.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && !el.disabled) ACT[el.dataset.act]?.(el); });
 body.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-act]:not(button)')) e.target.click(); });
 
 // ---------- map buttons ----------
@@ -2119,7 +2125,7 @@ function reframe() {
 async function main() {
   try { history.replaceState(null, ''); } catch {}
   S.guide = store.get('kulku.guide', null);
-  textSize(); render(); setSnap(1, false); watchBadge();
+  textSize(); render(); setSnap(1, false);
   // Position, buses and departures start at once; the map joins in when it is ready.
   initGPS();
   loadStatic().then(() => { pollDepartures(); openHash(); });

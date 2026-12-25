@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mis ny?</title>
+<meta name="description" content="Turun bussit livenä 3D-kartalla. Näet oman bussisi, milloin lähteä ja ehditkö kävellen.">
+<meta name="theme-color" content="#05070d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="canonical" href="https://4wbyct4h49-ui.github.io/Kulku/">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<script>
+// The app lives on GitHub Pages. This page answers at the old address (see netlify.toml) and passes visitors on at once,
+// together with the buses, places and look they have saved here. The data stays in the part of the link that is never sent to a server.
+var HOME = 'https://4wbyct4h49-ui.github.io/Kulku/';
+var installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+function saved(k) { try { return JSON.parse(localStorage.getItem('kulku.' + k)); } catch (e) { return null; } }
+function target() {
+  var bag = { favs: saved('favs'), places: saved('places'), set: saved('set'), to: location.hash };
+  var any = (bag.favs || []).length || (bag.places || []).length, sent = saved('sent') || 0;
+  if (!any || (!installed && sent > 2)) return HOME + location.search + location.hash;
+  if (!installed) try { localStorage.setItem('kulku.sent', sent + 1); } catch (e) {}
+  return HOME + location.search + '#m=' + encodeURIComponent(JSON.stringify(bag));
+}
+// From an icon on the Home Screen another address would open in a window of its own, so there the person chooses.
+if (!installed) location.replace(target());
+</script>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #05070d; color: #f4f7ff; font: 17px/1.45 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; }
+  main { box-sizing: border-box; max-width: 460px; margin: 0 auto; padding: calc(env(safe-area-inset-top, 0px) + 72px) 22px 120px; opacity: 0; animation: show .3s 1.5s forwards; }
+  .installed main { animation-delay: 0s; }
+  @keyframes show { to { opacity: 1; } }
+  h1 { margin: 0 0 10px; font-size: 1.75rem; line-height: 1.15; letter-spacing: -.02em; }
+  p { margin: 0 0 18px; color: #a9b6cf; }
+  a.go { display: block; padding: 17px; border-radius: 16px; background: #5cdcff; color: #04121a; font-weight: 700; text-align: center; text-decoration: none; }
+  h2 { margin: 34px 0 8px; font-size: 1.06rem; }
+  ol { margin: 0; padding-left: 1.3em; color: #a9b6cf; } li { margin: 8px 0; } b { color: #f4f7ff; }
+  .icon { display: none; } .installed .icon { display: block; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mis ny? on muuttanut</h1>
+  <p>Sovellus toimii nyt uudessa osoitteessa.</p>
+  <a class="go" href="https://4wbyct4h49-ui.github.io/Kulku/">Avaa Mis ny?</a>
+  <div class="icon">
+    <h2>Näin saat uuden kuvakkeen</h2>
+    <ol>
+      <li>Avaa Safarissa osoite <b>kulku.netlify.app</b>. Se vie uuteen osoitteeseen.</li>
+      <li>Paina <b>Jaa</b> ja valitse <b>Lisää Koti-valikkoon</b>.</li>
+      <li>Poista tämä vanha kuvake.</li>
+    </ol>
+  </div>
+</main>
+<script>
+if (installed) { document.documentElement.className = 'installed'; document.querySelector('.go').href = target(); }
+</script>
+</body>
+</html>

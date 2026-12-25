@@ -1,4 +1,4 @@
-import { createRoofLayer } from './roofs3d.js?v=19';
+import { createRoofLayer } from './roofs3d.js?v=20';
 // Detailed 3D buildings: window facades drawn on the walls, a separate lighter roof cap,
 // and windows that light up after dark. Facades are painted on a canvas, so no image files are needed.
 
