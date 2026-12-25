@@ -9,6 +9,12 @@ const ALERTS_Q = `{ alerts(feeds: ["FOLI"]) { id alertHeaderText alertDescriptio
 // Next scheduled departure of every line at one stop, up to three days ahead (for nights and rare lines).
 const NEXT_Q = `query($id: String!) { stop(id: $id) { stoptimesForPatterns(numberOfDepartures: 1, timeRange: 259200, omitNonPickups: true) {
   pattern { headsign route { shortName } } stoptimes { serviceDay scheduledDeparture headsign } } } }`;
+// The same for several stops at once: both sides of a street, or every platform of a square.
+const NEXTS_Q = `query($ids: [String]) { stops(ids: $ids) { code stoptimesForPatterns(numberOfDepartures: 1, timeRange: 259200, omitNonPickups: true) {
+  pattern { headsign route { shortName } } stoptimes { serviceDay scheduledDeparture headsign } } } }`;
+// One line's directions with their stops and route shape, so a line can be shown even when none of its buses is moving.
+const LINE_Q = `query($name: String, $day: String!) { routes(name: $name, feeds: ["FOLI"]) { shortName longName patterns {
+  headsign directionId stops { code } patternGeometry { points } tripsForDate(serviceDate: $day) { gtfsId } } } }`;
 const GEO_PARAMS = ['text', 'lang', 'layers', 'size', 'focus.point.lat', 'focus.point.lon',
   'boundary.rect.min_lat', 'boundary.rect.max_lat', 'boundary.rect.min_lon', 'boundary.rect.max_lon'];
 
@@ -43,6 +49,20 @@ export default async (req) => {
       const r = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
         body: JSON.stringify({ query: ALERTS_Q }) });
       return new Response(r.body, { status: r.status, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    const fixed = async (query, variables) => {
+      const r = await fetch(ROUTING, { method: 'POST', headers: { 'content-type': 'application/json', 'digitransit-subscription-key': key },
+        body: JSON.stringify({ query, variables }) });
+      return new Response(r.body, { status: r.status, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    };
+    if (j.op === 'nexts') {
+      const ids = Array.isArray(j.stops) ? j.stops.map(String) : [];
+      if (!ids.length || ids.length > 32 || !ids.every(c => /^\w{1,12}$/.test(c))) return new Response('bad stops', { status: 400, headers: cors });
+      return fixed(NEXTS_Q, { ids: ids.map(c => 'FOLI:' + c) });
+    }
+    if (j.op === 'line') {
+      if (!/^[\wÅÄÖåäö]{1,8}$/.test(j.line || '') || !/^\d{8}$/.test(j.day || '')) return new Response('bad line', { status: 400, headers: cors });
+      return fixed(LINE_Q, { name: j.line, day: j.day });
     }
     if (j.op === 'next') {
       if (!/^\w{1,12}$/.test(j.stop || '')) return new Response('bad stop', { status: 400, headers: cors });
