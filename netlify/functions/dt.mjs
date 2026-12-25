@@ -13,7 +13,7 @@ const NEXT_Q = `query($id: String!) { stop(id: $id) { stoptimesForPatterns(numbe
 const NEXTS_Q = `query($ids: [String]) { stops(ids: $ids) { code stoptimesForPatterns(numberOfDepartures: 1, timeRange: 259200, omitNonPickups: true) {
   pattern { headsign route { shortName } } stoptimes { serviceDay scheduledDeparture headsign } } } }`;
 // One line's directions with their stops and route shape, so a line can be shown even when none of its buses is moving.
-const LINE_Q = `query($name: String, $day: String!) { routes(name: $name, feeds: ["FOLI"]) { shortName longName patterns {
+const LINE_Q = `query($id: String!, $day: String!) { route(id: $id) { shortName longName patterns {
   headsign directionId stops { code } patternGeometry { points } tripsForDate(serviceDate: $day) { gtfsId } } } }`;
 const GEO_PARAMS = ['text', 'lang', 'layers', 'size', 'focus.point.lat', 'focus.point.lon',
   'boundary.rect.min_lat', 'boundary.rect.max_lat', 'boundary.rect.min_lon', 'boundary.rect.max_lon'];
@@ -61,8 +61,8 @@ export default async (req) => {
       return fixed(NEXTS_Q, { ids: ids.map(c => 'FOLI:' + c) });
     }
     if (j.op === 'line') {
-      if (!/^[\wÅÄÖåäö]{1,8}$/.test(j.line || '') || !/^\d{8}$/.test(j.day || '')) return new Response('bad line', { status: 400, headers: cors });
-      return fixed(LINE_Q, { name: j.line, day: j.day });
+      if (!/^\w{1,12}$/.test(j.route || '') || !/^\d{8}$/.test(j.day || '')) return new Response('bad line', { status: 400, headers: cors });
+      return fixed(LINE_Q, { id: 'FOLI:' + j.route, day: j.day });
     }
     if (j.op === 'next') {
       if (!/^\w{1,12}$/.test(j.stop || '')) return new Response('bad stop', { status: 400, headers: cors });
